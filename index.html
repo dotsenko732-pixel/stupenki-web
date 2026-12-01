@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#FAFBFD">
+<meta name="stupenki-version" content="1.8.4">
 <title>Ступеньки — занятие дня</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='13' fill='%23FAFBFD'/%3E%3Cpath d='M9 53V41h11V29h11V17h13' fill='none' stroke='%232340B8' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='44' cy='17' r='5' fill='%231C7F47'/%3E%3C/svg%3E">
@@ -2957,7 +2958,8 @@ const ui = {
   won: null,              // наклейка, полученная на открытом детском экране: {d, id, from}
   album: null,            // открыт альбом «Мои наклейки»: {back: с какого детского экрана пришли или null}
   deal: null,             // «Дело дня» открыто: {done: нажали «Сделал!»} (src/overlays/deal.js)
-  dealShift: 0,           // «Другое дело»: на сколько сдвинуть круг дел сегодня (src/day-tasks.js dealToday)
+  dealShift: 0,
+  upd: null,              // «Проверить обновление» в настройках: {st, v} (src/update.js)           // «Другое дело»: на сколько сдвинуть круг дел сегодня (src/day-tasks.js dealToday)
   talk: 0                 // счётчик слов Галочки: какую фразу из списка сказать (без Math.random)
 };
 
@@ -4679,6 +4681,50 @@ function sessionView() {
   </div>`;
 }
 
+const WAIT_MS = 3e4;
+const RELOAD_MS = 1500;
+const canUpdate = () => location.protocol === "http:" || location.protocol === "https:";
+function versionIn(html) {
+  const m = /<meta name="stupenki-version" content="([^"]+)">/.exec(html);
+  return m ? m[1] : null;
+}
+async function checkUpdate(done) {
+  if (!canUpdate()) {
+    ui.upd = { st: "file" };
+    done();
+    return;
+  }
+  ui.upd = { st: "checking" };
+  done();
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT_MS);
+  try {
+    const r = await fetch("./", { cache: "reload", headers: { "X-Stupenki-Fresh": "1" }, signal: stop.signal });
+    const v = r.ok ? versionIn(await r.text()) : null;
+    if (!v) throw new Error("нет версии в ответе");
+    ui.upd = { st: v === "1.8.4" ? "latest" : "new", v };
+  } catch {
+    ui.upd = { st: "fail" };
+  } finally {
+    clearTimeout(timer);
+  }
+  done();
+  if (ui.upd.st === "new") {
+    await flush();
+    setTimeout(() => location.reload(), RELOAD_MS);
+  }
+}
+function updateLine() {
+  const u = ui.upd;
+  if (!u) return "";
+  if (u.st === "checking") return `<p class="hint">Проверяю… Нужен интернет.</p>`;
+  if (u.st === "latest") return `<p class="green">У тебя последняя версия — ${"1.8.4"}.</p>`;
+  if (u.st === "new") return `<p class="green">Есть новая версия ${u.v}. Открываю её…</p>`;
+  if (u.st === "fail") return `<p class="hint">Не получилось: нет интернета или он очень медленный. Попробуй позже — занятия от этого не пострадают.</p>`;
+  return `<p class="hint">Эта копия открыта как файл с компьютера и сама не обновляется. Новую версию ставят так же,
+    как эту: с сайта «Ступенек» или новым установщиком. Сначала сохрани историю кнопкой «Сохранить файлом»,
+    а в новой версии — «Загрузить из файла».</p>`;
+}
+
 function stagePart(line) {
   const st = stageOf(line), auto = stageAuto(line), manual = stageManual(line);
   const status = manual ? `<b>${stageLabel(st)}</b> — ${S.check && S.check[line] === st.n ? `по входной проверке ${humanDate(S.check.d)}` : "выбрано вручную"}${auto.n !== null && auto.n !== st.n ? ` (по занятиям — ${stageLabel(STAGES[line][auto.n])})` : ""}.` : st ? `<b>${stageLabel(st)}</b> — определено по занятиям: ${auto.why}.` : `Пока не определена — ${auto.why}.`;
@@ -4754,7 +4800,13 @@ function settingsView() {
     </details>
     <button class="btn danger" data-act="reset">${ui.resetArmed ? "Точно стереть всё? Нажми ещё раз" : "Стереть все данные"}</button>
   </section>
-  <p class="hint">«Ступеньки», версия ${"1.8.3"}</p>`;
+  <section class="part" id="update">
+    <h2 class="hand">Обновление</h2>
+    <p class="hint">Новые версии приходят сами при открытии, если есть интернет. На медленной сети — со второго раза; кнопка проверит и откроет новую сразу.</p>
+    <button class="btn" data-act="appUpdate"${ui.upd && ui.upd.st === "checking" ? " disabled" : ""}>Проверить обновление</button>
+    ${updateLine()}
+  </section>
+  <p class="hint">«Ступеньки», версия ${"1.8.4"}</p>`;
 }
 
 /* =============================================================
@@ -8470,6 +8522,7 @@ const ACT = {
     toast(`Текст сохранён: ${n} ${plural(n, "слово", "слова", "слов")}`);
   },
   closeOverlay: () => closeOverlay(),
+  appUpdate: () => checkUpdate(render),          // «Проверить обновление» в настройках (src/update.js)
   openDeal: () => openDeal(),                    // «Дело дня» после занятия (src/overlays/deal.js)
   dealDone: () => dealFinish(),
   dealOther: () => dealNext(),

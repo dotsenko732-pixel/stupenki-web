@@ -18,8 +18,21 @@ self.addEventListener('activate', e => {
     .then(() => self.clients.claim()));
 });
 
+// «Проверить обновление» в настройках (src/update.js, с 1.8.4): запрос с заголовком X-Stupenki-Fresh —
+// только сеть, без 4 секунд ожидания (иначе на медленной сети кнопка увидела бы старый файл из кэша).
+// Свежий файл кладём в кэш под адресами приложения — после перезапуска откроется он, даже если сеть опять не тянет.
+const FRESH = 'x-stupenki-fresh';
+
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  if (e.request.headers.has(FRESH)) {
+    e.respondWith(fetch(e.request).then(r => {
+      if (!r.ok) return r;
+      const keys = ['./', './index.html'].map(p => new URL(p, self.registration.scope).href);
+      return caches.open(CACHE).then(c => Promise.all(keys.map(k => c.put(k, r.clone())))).then(() => r);
+    }));
+    return;
+  }
   const fresh = fetch(e.request).then(r => {
     if (!r.ok) return r;
     const copy = r.clone();
