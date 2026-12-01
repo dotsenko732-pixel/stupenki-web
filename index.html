@@ -114,7 +114,7 @@ const DEFAULT_STATE = {
   probes: [],                            // все проверки звуков: [{d, set: "А" | "Б" | "В", errors, wrong: [номера вопросов] | null}]
   soundOutStep: 1, soundOutLog: [],      // «Убери звук»: ступень 1 — первый звук, 2 — последний; [{d, w}] — показанные слова
   weekly: [],                            // [{d, wpm, schulte, fwd, bwd, step}]
-  sessions: [],                          // [{d, done: [id блоков]}]
+  sessions: [],                          // [{d, done: [id блоков], ticks?: [что сделали внутри блоков] (с 1.8.2, src/day-tasks.js)}]
   notes: [],                             // [{d, what}]
   textsUsed: [], practiceUsed: [], practiceText: null,  // practiceText: {text, dates: []}
   practiceUsed2: [],                     // тексты второго уровня, которые уже брали
@@ -175,6 +175,13 @@ function fromData(data) {
   if (!s.calc || typeof s.calc !== "object" || Array.isArray(s.calc)) s.calc = {};   // факты примеров (с 1.7.0); чужой формат — с нуля
   if (!s.letters || typeof s.letters !== "object" || Array.isArray(s.letters)) s.letters = {};   // «Буквы» (с 1.7.0)
   if (!s.div || typeof s.div !== "object" || Array.isArray(s.div)) s.div = {};   // «Деление» (с 1.7.0); чужой формат — с нуля
+  // Что сделали внутри блоков (с 1.8.2, src/day-tasks.js): необязательное поле записи дня — список строк;
+  // чужой формат — убрать поле (сами блоки дня, done, остаются как были)
+  if (Array.isArray(s.sessions)) {
+    for (const x of s.sessions) {
+      if (x && typeof x === "object" && "ticks" in x && !(Array.isArray(x.ticks) && x.ticks.every(k => typeof k === "string"))) delete x.ticks;
+    }
+  }
   // Вид занятия (src/plan.js): только "stages" или "program", всё прочее — нет поля, то есть программа
   if (s.plan !== "stages" && s.plan !== "program") delete s.plan;
   if (!s.stageLater || typeof s.stageLater !== "object" || Array.isArray(s.stageLater)) delete s.stageLater;
@@ -1451,243 +1458,80 @@ async function dropChild() {
   return name || "Без имени";
 }
 
-/* Картинки: всё, что рисуется линией, как ручкой (SVG) */
+/* ---------- Занятие по ступеням без экрана (с 1.8.0): только данные ----------
+   Это не PROGRAM: методику Мирона этот файл не трогает. Берёт их src/screens/stages-day.js.
 
-const CHECK = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 13.5l5 4.5L20 6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+   FINGERS — пальчиковая гимнастика в разминке: одно упражнение в день, по кругу
+   (номер занятия — rules.sessionIndex). Последние два — уже с карандашом: рука готовится к письму.
 
-/* ---------- Иконки: рисуем линией, как ручкой ---------- */
-const ICONS = {
-  fly: `<rect x="4" y="4" width="28" height="28" rx="2"/><path d="M13.3 4v28M22.6 4v28M4 13.3h28M4 22.6h28" class="thin"/><circle class="fill" cx="27" cy="27" r="3.4"/><path d="M9 26v-7h7"/>`,
-  grid: `<rect x="4" y="4" width="28" height="28" rx="2"/><path d="M13.3 4v28M22.6 4v28M4 13.3h28M4 22.6h28" class="thin"/><text x="6" y="12.5">1</text><text x="24" y="21">2</text><text x="15" y="30">3</text>`,
-  syl: `<path class="mk" d="M8 11.5h9"/><rect x="4" y="5" width="28" height="26" rx="2"/><path d="M4 18h28M18 5v26" class="thin"/><text x="6.5" y="15">МА</text><text x="20" y="28">СО</text>`,
-  text: `<path d="M5 9h26M5 16h26M5 23h20M5 30h14"/>`,
-  digits: `<text x="3.5" y="23" style="font-size:15px">3 8 5</text>`,
-  dict: `<rect x="4" y="4" width="28" height="28" rx="2" class="thin"/><path d="M4 13.3h28M4 22.6h28M13.3 4v28M22.6 4v28" class="thin"/><polyline points="8,27 8,17 17,17 17,8 27,8"/><circle class="fill" cx="8" cy="27" r="2.6"/>`,
-  pairs: `<circle cx="9" cy="12" r="4"/><circle cx="20" cy="12" r="4"/><path d="M13.5 12h2"/><circle cx="9" cy="25" r="4"/><circle cx="20" cy="25" r="4"/><path d="M13.5 25h2"/><circle cx="30" cy="18" r="4" stroke-dasharray="3 3"/>`,
-  chain: `<text x="2" y="15" style="font-size:11px">7 9</text><text x="2" y="31" style="font-size:11px">11 ?</text><path d="M26 9c5 2 5 7 0 9M26 23c5 2 5 7 0 9" class="thin"/>`,
-  out: `<circle cx="7" cy="18" r="4.6" stroke-dasharray="2.6 2.6"/><circle cx="18" cy="18" r="4.6"/><circle cx="29" cy="18" r="4.6"/>`,
-  sounds: `<circle class="fill" cx="8" cy="18" r="3.4"/><path d="M15 12.5a7.5 7.5 0 0 1 0 11M20.5 8.5a13 13 0 0 1 0 19M26 4.5a18.5 18.5 0 0 1 0 27"/>`,
-  letters: `<rect x="3" y="5" width="30" height="26" rx="3"/><text x="6.5" y="25" style="font-size:16px">Аа</text>`,
-  ana: `<rect x="3" y="11" width="9" height="13" rx="2"/><rect x="14" y="11" width="9" height="13" rx="2"/><rect x="25" y="11" width="8" height="13" rx="2"/><text x="5" y="21">К</text><text x="16" y="21">О</text><text x="27" y="21">Т</text>`,
-  dots: `<rect x="3" y="9" width="30" height="18" rx="3"/><path d="M18 9v18" class="thin"/><circle class="fill" cx="8" cy="14" r="1.9"/><circle class="fill" cx="13" cy="22" r="1.9"/><circle class="fill" cx="23" cy="14" r="1.9"/><circle class="fill" cx="28" cy="14" r="1.9"/><circle class="fill" cx="23" cy="22" r="1.9"/><circle class="fill" cx="28" cy="22" r="1.9"/>`,
-  mult: `<rect x="3" y="5" width="30" height="26" rx="3"/><text x="6" y="22.5" style="font-size:12px">3×4</text>`,
-  fist: `<circle cx="7" cy="27" r="3.6"/><circle cx="15.5" cy="27" r="3.6"/><rect x="17" y="5" width="16" height="17" rx="5"/><path d="M21.5 5.5v7M25.5 5v7.5M29.5 5.5v7" class="thin"/><path d="M17 15.5h9a2.5 2.5 0 0 1 0 5h-6"/>`,
-  // с 1.7.0: «Посчитай», «Примеры до 10» (рамка-десятка), «Через десяток» (две рамки), «Сколько стало?»
-  count: `<circle cx="9.5" cy="10.5" r="5.6"/><text x="6.7" y="14.2" style="font-size:10px">1</text><circle cx="25.5" cy="8.5" r="5.6"/><text x="22.7" y="12.2" style="font-size:10px">2</text><circle cx="12" cy="26" r="5.6"/><circle cx="27.5" cy="25.5" r="5.6"/>`,
-  frame: `<rect x="2.5" y="10" width="31" height="16" rx="2"/><path class="thin" d="M8.7 10v16M14.9 10v16M21.1 10v16M27.3 10v16M2.5 18h31"/><circle class="fill" cx="5.6" cy="14" r="2.2"/><circle class="fill" cx="11.8" cy="14" r="2.2"/><circle class="fill" cx="18" cy="14" r="2.2"/><circle cx="24.2" cy="14" r="1.9"/><circle cx="30.4" cy="14" r="1.9"/><circle cx="5.6" cy="22" r="1.9"/>`,
-  frame2: `<rect x="2.5" y="3" width="31" height="12" rx="2"/><path class="thin" d="M8.7 3v12M14.9 3v12M21.1 3v12M27.3 3v12M2.5 9h31"/><rect x="2.5" y="21" width="31" height="12" rx="2"/><path class="thin" d="M8.7 21v12M14.9 21v12M21.1 21v12M27.3 21v12M2.5 27h31"/>${
-    [5.6, 11.8, 18, 24.2, 30.4].map(x => `<circle class="fill" cx="${x}" cy="6" r="1.8"/>`).join("")}${[5.6, 11.8, 18].map(x => `<circle class="fill" cx="${x}" cy="12" r="1.8"/>`).join("")}<circle cx="24.2" cy="12" r="1.6"/><circle cx="30.4" cy="12" r="1.6"/>${[5.6, 11.8, 18].map(x => `<circle cx="${x}" cy="24" r="1.6"/>`).join("")}`,
-  story: `<path d="M4 8h22M4 14h26M4 20h15"/><text x="21" y="33" style="font-size:16px">?</text>`,
-  // чтение дальше букв: «Слоги из букв» — слог с дужкой, «Слова и фразы» — слово и картинка, «Предложения» — строки и вопрос
-  merge: `<text x="4.5" y="21" style="font-size:15px">МА</text><path d="M7 26.5q11 6 22 0"/>`,
-  words3: `<text x="3" y="14" style="font-size:11px">кот</text><path class="thin" d="M4 21h12M4 27h9"/><rect x="19" y="17" width="14" height="14" rx="3"/><circle class="fill" cx="26" cy="24" r="2.4"/>`,
-  sentences: `<path d="M4 7h28M4 13h28M4 19h17"/><circle cx="27.5" cy="27" r="6"/><text x="25" y="30.6" style="font-size:9.5px">?</text>`,
-  // с 1.7.0: «До 100» — два пучка по десять палочек и три палочки; «Деление» — «12 : 3» и тарелки
-  sticks: `${[3.5, 13.5].map(x => `<path d="M${x} 5v26M${x + 2} 5v26M${x + 4} 5v26M${x + 6} 5v26"/><path d="M${x - 1.5} 18h9" style="stroke:var(--margin);stroke-width:3"/>`).join("")}<path d="M25 5v26M29 5v26M33 5v26"/>`,
-  logic: `<circle cx="9" cy="9" r="5.5"/><circle cx="27" cy="9" r="5.5"/><circle cx="9" cy="27" r="5.5"/><path d="M21.5 21.5h11v11h-11z" style="stroke:var(--margin)"/>`,
-  div: `<text x="2" y="15" style="font-size:12px">12 : 3</text>${
-    [7, 18, 29].map(x => `<rect x="${x - 5.5}" y="25" width="11" height="6" rx="3"/><circle class="fill" cx="${x}" cy="23" r="1.7"/>`).join("")}`,
-  sticker: `<path d="M9 5h18a4 4 0 0 1 4 4v12L21 31H9a4 4 0 0 1-4-4V9a4 4 0 0 1 4-4z"/><path d="M31 21h-6a4 4 0 0 0-4 4v6"/><path class="fill" d="M16.5 9.5l1.9 3.9 4.3.6-3.1 3 .7 4.3-3.8-2-3.8 2 .7-4.3-3.1-3 4.3-.6z"/>`
+   OFFSCREEN — что сделать без экрана: на каждую ступень три задания, по кругу по дням.
+   Первое в каждой тройке — то, что было единственным до 1.8.0. */
+const FINGERS = [
+  { name: "Пальчики здороваются", text: "Большой палец по очереди здоровается с каждым: с указательным, средним, безымянным, мизинцем — и обратно. Сначала одной рукой, потом другой, потом двумя сразу. Получается — с закрытыми глазами." },
+  { name: "Замок", text: "Сцепить пальцы в замок, крепко сжать и досчитать до пяти. Расцепить, встряхнуть кисти. Пять раз. Потом замок «наоборот»: сверху большой палец другой руки." },
+  { name: "Колечки", text: "Большой и указательный — в колечко. В него продеть колечко второй руки — получилась цепочка. Перебрать все пальцы по очереди: колечко с указательным, средним, безымянным, мизинцем." },
+  { name: "Пальчики шагают", text: "Указательный и средний «идут» по столу до края и обратно — не скользят, а шагают. Потом идут безымянный с мизинцем: это труднее. Потом две руки шагают навстречу друг другу." },
+  { name: "Кулак и ладошка", text: "Одна рука — в кулак, другая — ладонью на стол. Одновременно поменять. Десять смен, сначала медленно, потом быстрее. Сбился — остановились, начали снова медленно." },
+  { name: "Обведи и заштрихуй", text: "Карандаш и лист. Обвести свою ладонь, потом заштриховать каждый палец: линии в одну сторону, рядом друг с другом, не выходя за край. Карандаш держим тремя пальцами, не сжимая." }
+];
+
+const OFFSCREEN = {
+  read: [
+    ["Игра «Я вижу…»: «Я вижу то, что начинается на „м-м-м“». Звук тяни, букву не называй. Слоги — хлопками: «ма-ши-на».",
+      "«Поймай звук»: ты говоришь слова, он хлопает, когда слышит „ш“: шапка, дом, мышка, кот, шуба. Потом — другой звук.",
+      "Цепочка слов: на какой звук слово кончилось, на тот следующее начинается. «Кот — тапок — кит…» По очереди."],
+    ["Букву с экрана найдите в книжке, на коробке, вылепите из пластилина. Называйте звуком: «м», не «эм».",
+      "Напишите букву пальцем на его спине или ладони — пусть угадает. Потом он пишет тебе.",
+      "Выложите букву из палочек, пуговиц или верёвочки. Сколько палочек понадобилось? На что буква похожа?"],
+    ["Сложите слог из двух карточек и протяните: «м-м-ма». Тянущиеся согласные — тянем, взрывные — одним толчком: «ка».",
+      "Одна согласная на карточке «едет в гости» к гласным, разложенным в ряд: ма, мо, му, мы, ми. Потом — другая согласная.",
+      "Ты говоришь слог — он показывает его среди четырёх карточек. Потом наоборот: он говорит, ты ищешь (иногда «не найди» нарочно)."],
+    ["Подпишите три вещи дома карточками: «кот», «сок», «дом». Пусть найдёт и прочитает.",
+      "Записка на холодильнике из одного-двух слов: «сок тут», «мама дома». Каждый день — новая.",
+      "Три карточки со словами и три картинки (или сами вещи): пусть разложит слово к вещи."],
+    ["Перечитайте строчку слоговой таблицы, где были запинки, — ещё раз, без спешки.",
+      "Напишите крупно три слова с мягким знаком и со стечением согласных: «конь», «стол», «гриб». Сначала по слогам, потом целиком.",
+      "Слово на карточке закройте, открывайте по слогу: «ма…», «…ши…», «…на». Пусть угадает до конца — и проверит."],
+    ["Короткий текст — по предложению: прочитал — расскажи своими словами, о чём оно.",
+      "Напишите ему записку с поручением: «Возьми на столе яблоко и дай папе». Прочитал — сделал.",
+      "Разрежьте предложение на слова, перемешайте — пусть соберёт и прочитает. Начните с трёх слов."],
+    ["Читайте по очереди: абзац ты, абзац он. После текста — «почему?» и «что было бы, если…».",
+      "Пусть прочитает страницу сам, про себя, и перескажет: кто, где, что случилось. Не поправляйте по ходу.",
+      "После чтения — придумайте другое название и другой конец. Чем его конец лучше?"],
+    ["Пусть выберет книгу сам. Спросите о главном: о чём это и чем кончилось.",
+      "Чтение на двоих: каждый читает свою книгу 15 минут, потом рассказывает другому самое интересное.",
+      "Пусть прочитает вслух младшему или бабушке — рецепт, правила игры, сказку. Читать для кого-то — лучшая тренировка."]
+  ],
+  count: [
+    ["Считайте всё вокруг: ложки, ступеньки, пуговицы — касаясь каждой. «Где больше?» — на двух горстках.",
+      "Накрываем на стол: каждому по тарелке и по ложке. Хватило? Сколько ещё принести?",
+      "«Принеси столько же»: ты кладёшь четыре прищепки — он приносит столько же носков. Проверить — парами."],
+    ["Пять пальцев: сколько согнул, сколько осталось? Десять камешков — в две ладони, все способы.",
+      "Игра в кулак: пять пуговиц, часть прячешь в кулаке — сколько спрятано? Потом прячет он. Потом — с десятью.",
+      "Домино или кубик: сколько точек — сразу, не пересчитывая. Сколько не хватает до пяти? До десяти?"],
+    ["Задачи на кухне: «было 5 яблок, 2 съели». Ответ — сначала в уме, потом проверить на предметах.",
+      "Пусть сам придумает тебе задачу про свои игрушки — и проверит твой ответ. Иногда «ошибайся»: пусть поймает.",
+      "Два кубика: бросили, сложили. Кто первый наберёт три раза по десять — тот выбирает игру."],
+    ["8 + 5: сначала до десяти (8 + 2), потом остаток (+ 3). Рамка-десятка — из коробки от яиц.",
+      "Сдача в «магазине»: на прилавке 13 пуговиц, «купили» 5 — сколько осталось? Сначала до десяти, потом ещё.",
+      "Карточки от 1 до 9, тянем две: сложить. Больше десяти? Скажи, сколько не хватило первой до десятки."],
+    ["Пучки по 10 палочек и резинка: 34 — это 3 пучка и 4 палочки. Обменять пучок на 10 палочек.",
+      "Найдите числа вокруг: номер дома, страница, цена. Сколько в нём десятков? Какое число на десять больше?",
+      "Рулетка или сантиметр: измерьте стол, книгу, ладонь. Что длиннее и на сколько?"],
+    ["Цепочки вслух на ходу: по 2, по 5, по 10. Сбился — с начала, без спешки.",
+      "Считаем парами: сколько ботинок у порога? Сколько пальцев у троих? Сколько колёс у четырёх машин?",
+      "Мячик по кругу: бросаем и считаем по 3 до 30. Потом обратно от 30."],
+    ["Разложите 3 ряда по 4 предмета: сколько всего? Нарисуйте ряды к примеру 2 × 5.",
+      "Найдите умножение дома: окно в 2 ряда по 3 стекла, коробка яиц 2 по 5, плитка в ванной. Сколько всего?",
+      "Клетчатый лист: обведи прямоугольник 3 на 6 клеток. Сколько клеток внутри — не считая по одной?"],
+    ["Один столбик таблицы вслух вперемешку. Что забыл — ряды точек на бумаге.",
+      "Карточки с примерами одного столбика: кто быстрее — он скажет ответ или ты перевернёшь карточку?",
+      "Пусть спрашивает таблицу он, а ты отвечаешь — и иногда нарочно не так. Поймал — балл ему."],
+    ["Разделите конфеты поровну на троих: всем по одной, по кругу. Сколько у каждого?",
+      "24 прищепки: разложи поровну на 2 кучки, на 3, на 4, на 6. На сколько кучек поровну не получается?",
+      "Задача наоборот: «у каждого по 4 печенья, нас трое — сколько было в пачке?» И обратно: 12 на троих."]
+  ]
 };
-const icon = n => `<svg class="ic" viewBox="0 0 36 36" aria-hidden="true">${ICONS[n]}</svg>`;
-
-const TICK = `<svg class="tick" viewBox="0 0 100 100" aria-hidden="true"><path d="M18 54l22 22 44-52"/></svg>`;
-const CHECK_SM = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 13l5 5L20 6" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-
-/* ---------- Лестница, нарисованная по клеткам ---------- */
-function staircase(current) {
-  const u = 22, W = 2 * u, n = PROGRAM.ladder.steps.length;
-  const width = n * W + u, height = (n + 1) * u + 8;
-  let out = "";
-  for (let i = 0; i < n; i++) {
-    const x = u / 2 + i * W, yBase = height - u / 2 - i * u, yTop = yBase - u;
-    const cls = i < current ? "passed" : i === current ? "current" : "ahead";
-    out += `<path class="${cls}" d="M${x} ${yBase}V${yTop}H${x + W}"/>`;
-    out += `<text class="${cls}" x="${x + W / 2}" y="${yTop + 16}">${i}</text>`;
-    if (i === current) out += `<circle cx="${x + W / 2}" cy="${yTop}" r="5.5"/>`;
-  }
-  return `<svg class="stairs" viewBox="0 0 ${width} ${height}" role="img" aria-label="Лестница по числу: ступень ${current} из ${n - 1}">${out}</svg>`;
-}
-
-function figureSVG(moves, k) {                 // образец фигуры для графического диктанта
-  const pts = [[0, 0]]; let x = 0, y = 0;
-  for (const [dir, n] of moves) {
-    if (dir === "up") y -= n;
-    if (dir === "down") y += n;
-    if (dir === "left") x -= n;
-    if (dir === "right") x += n;
-    pts.push([x, y]);
-  }
-  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), u = 18;
-  const minX = Math.min(...xs), minY = Math.min(...ys);
-  const w = (Math.max(...xs) - minX + 2) * u, h = (Math.max(...ys) - minY + 2) * u;
-  const P = pts.map(([px, py]) => [(px - minX + 1) * u, (py - minY + 1) * u]);
-  return `<svg class="fig" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Образец фигуры">
-    <defs><pattern id="gp${k}" width="${u}" height="${u}" patternUnits="userSpaceOnUse"><path d="M${u} 0H0V${u}" fill="none" stroke="#DCE5F2"/></pattern></defs>
-    <rect width="${w}" height="${h}" fill="url(#gp${k})"/>
-    <polyline points="${P.map(p => p.join(",")).join(" ")}" fill="none" stroke="#2340B8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${P[0][0]}" cy="${P[0][1]}" r="4" fill="#E7686D"/>
-  </svg>`;
-}
-
-function mini3([r, c]) {
-  let h = "";
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) h += `<span class="${i === r && j === c ? "fly" : ""}"></span>`;
-  return `<div class="mini3" role="img" aria-label="Муха: ряд ${r + 1}, столбец ${c + 1}">${h}</div>`;
-}
-
-const ARROW_ROT = { "вверх": 0, "вверх-вправо": 45, "вправо": 90, "вниз-вправо": 135, "вниз": 180, "вниз-влево": 225, "влево": 270, "вверх-влево": 315 };
-function arrowSVG(dir, n = 1) {
-  return `<svg class="arrow" viewBox="0 0 100 100" role="img" aria-label="${dir}${n > 1 ? ", " + n : ""}">
-    <g transform="rotate(${ARROW_ROT[dir]} 50 50)"><path d="M50 88V16M50 16 22 46M50 16l28 30"/></g></svg>
-    ${n > 1 ? `<p class="big-hand" style="margin:0">${n} ${plural(n, "клетка", "клетки", "клеток")}</p>` : ""}`;
-}
-
-const FLY_ART = `<svg class="flyart" viewBox="0 0 100 100" role="img" aria-label="муха">
-  <defs><linearGradient id="flyBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5A6D8C"/><stop offset="1" stop-color="#1B2740"/></linearGradient></defs>
-  <path class="leg" d="M38 66 26 86M50 72 49 92M62 66 74 86M36 52 16 56M64 52 84 56"/>
-  <ellipse class="wing wl" cx="30" cy="36" rx="15" ry="26"/>
-  <ellipse class="wing wr" cx="70" cy="36" rx="15" ry="26"/>
-  <ellipse class="body" cx="50" cy="60" rx="20" ry="26"/>
-  <path class="stripe" d="M32 54h36M34 66h32M39 77h22"/>
-  <circle class="head" cx="50" cy="29" r="16"/>
-  <circle class="eye" cx="41" cy="26" r="7.5"/><circle class="eye" cx="59" cy="26" r="7.5"/>
-  <circle class="glint" cx="38.5" cy="23" r="2.4"/><circle class="glint" cx="56.5" cy="23" r="2.4"/>
-  <path class="leg" d="M44 16 39 6M56 16 61 6"/>
-</svg>`;
-
-/* Сжатый кулак для «Сколько в кулаке?»: пальцы сверху, большой палец поперёк */
-const FIST = `<svg class="fistart" viewBox="0 0 120 120" aria-hidden="true">
-  <path class="hand" d="M18 58C14 40 22 30 34 30C40 30 44 32 46 35C50 29 58 28 63 31C67 28 76 28 80 32C86 29 98 31 100 42C104 56 104 72 96 84C90 94 76 98 60 98C40 98 24 92 18 80C15 72 16 64 18 58Z"/>
-  <path class="line" d="M46 35C46 44 46 52 45 58M63 31C63 42 63 50 62 58M80 32C81 42 81 50 80 58"/>
-  <path class="hand" d="M18 66C34 60 58 60 70 66C76 70 74 78 66 79C52 80 34 80 20 78"/>
-</svg>`;
-
-/* Состояние экранов: что открыто сейчас и что на них набрано.
-   Это не данные ребёнка — те лежат в S и сохраняются, — а то, что живёт,
-   пока открыта страница. Всё в одном объекте, потому что эти значения
-   меняют разные модули, а переменную из чужого модуля переприсвоить нельзя:
-   ui.screen = "home" можно, а screen = "home" в чужом модуле — ошибка. */
-const ui = {
-  screen: "home",
-  session: null,          // {idx: номер блока, fiveType}
-  weeklyDraft: null,      // черновик замера недели
-  weeklyReplace: false,   // на этой неделе замер уже есть: следующее нажатие «Сохранить» его заменит
-  probeAns: [],           // ответы проверки звуков: true — верно, false — ошибка
-  probeOpen: false,       // открыта повторная проверка звуков
-  paper: null,            // «Внести проверку с бумаги»: {set, d, wrong: [номера]}
-  spanSeq: { fwd: null, bwd: null },
-  muha: null, rev: null, dictFig: null,
-  anagram: { i: 0, shown: false, order: null, word: null },
-  copyBox: null, resetArmed: false, dropArmed: false, fresh: false, quickSpan: null,
-  miniTarget: null,       // id кнопки маленького таймера
-  // детские экраны
-  sch: null, syl: null, txt: null, fly: null, pairsG: null, chainG: null, out: null,
-  hid: null,              // «Сколько в кулаке?»: {n, order: сколько спрятано по очереди, i, open}
-  dots: null,             // «Сколько точек?»: {d: [точки слева, справа], phase, timer}
-  mult: null,             // таблица умножения: {screen: home | look | column | train | end, n, …}
-  cnt: null,              // «Посчитай» (С0): {mode: count | more, turns, i, …} — src/overlays/count.js
-  calc: null,             // «Примеры до 10» и «Через десяток»: {k: 10 | 20, screen: home | frame | mind | end, …}
-  tsk: null,              // «Сколько стало?»: {list: номера задач круга, i, …} — src/overlays/tasks.js
-  hund: null,             // «До 100»: {screen: home | tens | pic | mind | end, items, i, …} — src/overlays/hundred.js
-  div: null,              // «Деление»: {screen: home | share | train | end, …} — src/overlays/division.js
-  snd: null,              // «Звуки»: {mode: first | last | word, moves, i, ok, …} (src/overlays/sounds.js)
-  abc: null,              // «Буквы»: {screen: home | new | find | end, …} (src/overlays/letters.js)
-  mrg: null,              // «Слоги из букв»: {mode: merge | find, letters, moves, i, ok, …} (src/overlays/merge.js)
-  wd3: null,              // «Слова и фразы»: {mode: find | read | phrases, letters, moves, i, ok, …} (src/overlays/words3.js)
-  snt: null,              // «Предложения»: {k: номер текста, screen: text | q | end, q, ok, …} (src/overlays/sentences.js)
-  lg: null,               // «Логика»: {screen: home | play | end, game, level, turns или sud, i, firstOk, …} (src/overlays/logic.js)
-  chk: null,              // входная проверка: {phase: run | done, line, done: {read, count}, letters, sel, …} (src/overlays/entry-check.js)
-  won: null,              // наклейка, полученная на открытом детском экране: {d, id, from}
-  album: null,            // открыт альбом «Мои наклейки»: {back: с какого детского экрана пришли или null}
-  talk: 0                 // счётчик слов Галочки: какую фразу из списка сказать (без Math.random)
-};
-
-/* =============================================================
-   4. ТАЙМЕРЫ
-   Считаем от реального времени (Date.now), а не по тикам —
-   так таймер не «уплывает», даже если телефон притормозил.
-   ============================================================= */
-class Countdown {
-  constructor(paint, onDone) { this.paint = paint; this.onDone = onDone; this.total = 0; this.left = 0; this.id = null; }
-  get running() { return this.id !== null; }
-  set(sec) { this.stop(); this.total = sec; this.left = sec; this.paint(this); }
-  start() {
-    if (this.running || this.left <= 0) return;
-    const t0 = Date.now(), from = this.left;
-    this.id = setInterval(() => {
-      const left = Math.max(0, from - Math.floor((Date.now() - t0) / 1000));
-      if (left !== this.left) { this.left = left; this.paint(this); }
-      if (left === 0) { this.stop(); if (this.onDone) this.onDone(); }
-    }, 200);
-    this.paint(this);
-  }
-  stop() { if (this.id !== null) { clearInterval(this.id); this.id = null; } this.paint(this); }
-  toggle() { if (this.running) this.stop(); else this.start(); }
-}
-const ICON_PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>';
-const ICON_PAUSE = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z" fill="currentColor"/></svg>';
-
-const blockTimer = new Countdown(c => {
-  const el = $("#timer"); if (!el) return;
-  el.innerHTML = (c.running ? ICON_PAUSE : c.left > 0 ? ICON_PLAY : "") + `<span>${fmt(c.left)}</span>`;
-  el.classList.toggle("running", c.running);
-  el.classList.toggle("up", c.left === 0);
-  el.setAttribute("aria-label", c.running ? `Пауза. Осталось ${fmt(c.left)}` : c.left === 0 ? "Время вышло. Нажми, чтобы начать заново" : `Запустить таймер блока, ${fmt(c.left)}`);
-}, () => { vibrate([250, 120, 250]); toast("Время блока вышло. Не растягиваем — дальше."); });
-
-const miniTimer = new Countdown(c => {
-  const el = ui.miniTarget && document.getElementById(ui.miniTarget); if (!el) return;
-  el.textContent = c.running ? `Идёт: ${fmt(c.left)}` : c.left === 0 ? "Время вышло" : el.dataset.label;
-}, () => { vibrate([200, 100, 200]); toast("Время упражнения вышло"); });
-
-/* Часы детского экрана (слоги — 2 минуты). ovClock.after — что сделать, когда время вышло:
-   его ставит детский экран (слоги: праздник и наклейка), closeOverlay снимает */
-const ovClock = new Countdown(c => {
-  const el = $("#ov-clock"); if (el) el.textContent = c.left === 0 ? "2 минуты прошли" : fmt(c.left);
-}, () => { vibrate(200); if (ovClock.after) ovClock.after(); });
-ovClock.after = null;
-
-/* Общие детали экранов: верхняя строка, упражнение с «Не пошло», маленький таймер, полоска недели, карточка тренажёра */
-
-const topbar = right => `<div class="topbar"><button class="btn ghost" data-act="go" data-to="home">Главная</button><span class="of">${right}</span><span></span></div>`;
-
-/* ---------- Полоска недели и серия дней ---------- */
-function weekStrip() {
-  const ws = weekStart(todayISO()), t = todayISO(), names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-  return `<div class="week">${names.map((nm, i) => {
-    const d = addDays(ws, i);
-    return `<div>${nm}<div class="box ${fullDay(d) ? "on" : ""} ${d === t ? "today" : ""}" title="${humanDate(d)}">${fullDay(d) ? CHECK_SM : ""}</div></div>`;
-  }).join("")}</div>`;
-}
-
-function exItem(ex, extra = "") {
-  const what = `${ex.name}: не пошло`;
-  const count = S.notes.filter(n => n.what === what).length;
-  return `<article class="ex">
-    <h3>${ex.name}</h3>
-    <p>${ex.text}</p>
-    ${extra}
-    <button class="note-btn" data-act="notGoing" data-what="${esc(what)}">Не пошло${count ? ` (отмечено: ${count})` : ""}</button>
-  </article>`;
-}
-
-function miniBtn(id, sec, label) {
-  const on = ui.miniTarget === id && miniTimer.running;
-  return `<button id="${id}" class="btn small" data-act="mini" data-sec="${sec}" data-label="${esc(label)}">${on ? `Идёт: ${fmt(miniTimer.left)}` : esc(label)}</button>`;
-}
-
-function card(act, data, ic, title, sub) {
-  const attrs = Object.entries(data || {}).map(([k, v]) => `data-${k}="${v}"`).join(" ");
-  return `<button class="card" data-act="${act}" ${attrs}>${icon(ic)}<b>${title}</b><small>${sub}</small></button>`;
-}
-
-/* Кто занимается: кнопки с именами — на главной и на первом запуске, когда детей несколько (src/children.js) */
-function childrenBar() {
-  if (!hasSeveral()) return "";
-  return `<nav class="kids-bar" aria-label="Кто занимается">${children().map(c =>
-    `<button class="btn small${c.active ? " picked" : ""}" data-act="childPick" data-id="${c.id}" aria-pressed="${c.active}">${esc(c.name) || "Без имени"}</button>`).join("")}</nav>`;
-}
 
 /* =============================================================
    КАРТИНКИ ДЛЯ ДЕТСКИХ ЭКРАНОВ: «Звуки» (Ч0), «Буквы» (Ч1), потом — «Слова и фразы» (Ч3)
@@ -1942,180 +1786,6 @@ function letterMoves(targets, pool) {
   return order.map(m => ({ ...m, six: shuffle([m.L, ...shuffle(pool.filter(x => x !== m.L)).slice(0, SIX - 1)]) }));
 }
 
-/* ---------- «До 100» (ступень С4, с 1.7.0): примеры и картинки, без страницы и без S ----------
-   Тренажёр — src/overlays/hundred.js. Модуль ни от чего, кроме utils, не зависит:
-   его проверяет tests/hundred.spec.js прямо в Node.
-
-   Число рисуем, как в школе по Моро: десяток — пучок из 10 палочек, перевязанный посередине,
-   единица — отдельная палочка. 34 — 3 пучка и 4 палочки. Десятки стоят слева, единицы — справа:
-   «десятки с десятками, единицы с единицами».
-
-   Пример — {a, b, op, kind}: op "+" — a + b, op "-" — a − b, всё от 1 до 100. Виды по нарастающей (kind):
-     1 — круглые десятки: 30 + 20, 70 − 40;
-     2 — двузначное и однозначное без перехода: 34 + 5, 38 − 5;
-     3 — двузначное и круглые десятки: 34 + 20, 56 − 30;
-     4 — двузначное и двузначное без перехода: 34 + 25, 57 − 24;
-     5 — через десяток, однозначное: 38 + 5, 52 − 7, 40 − 3;
-     6 — через десяток, двузначное: 47 + 18, 63 − 28.
-   «Столбиком» — двузначное ± двузначное (виды 4 и 6), ответ тоже двузначный: запись по клеточкам,
-   сначала единицы, потом десятки; переход через десяток — точка над десятками (columnModel).
-   Отдельные факты по примерам не храним (их тысячи) — только круги в S.rounds. */
-
-const tensOf = n => Math.floor(n / 10), unitsOf = n => n % 10;
-const between$1 = (from, to) => from + rnd(to - from + 1);          // целое от from до to включительно
-const value = f => (f.op === "+" ? f.a + f.b : f.a - f.b);
-/* «34 + 25», «52 − 7» — минус «−», он есть во встроенном шрифте */
-const text = f => `${f.a} ${f.op === "+" ? "+" : "−"} ${f.b}`;
-/* Через десяток: единицы вместе — 10 и больше (сложение) или единиц не хватает (вычитание) */
-const crosses = f => (f.op === "+" ? unitsOf(f.a) + unitsOf(f.b) >= 10 : unitsOf(f.a) < unitsOf(f.b));
-
-/* Двузначное не круглое число: десятков from–to, единиц 1–9 */
-const twoDigit = (from, to) => 10 * between$1(from, to) + between$1(1, 9);
-
-/* Пример вида kind и действия op. Перебираем, пока не подойдёт: условия простые, подходит почти сразу */
-function makeExample(kind, op) {
-  for (let k = 0; k < 200; k++) {
-    let a, b;
-    // первое число — от 21: до 20 это ещё «Через десяток» (С3)
-    if (kind === 1) { a = 10 * between$1(1, 9); b = 10 * between$1(1, 9); }
-    else if (kind === 2 || kind === 5) { a = kind === 5 && op === "-" && !rnd(3) ? 10 * between$1(3, 9) : twoDigit(2, 8); b = between$1(2, 9); }
-    else if (kind === 3) { a = twoDigit(2, 8); b = 10 * between$1(1, 7); }
-    else { a = twoDigit(2, 8); b = twoDigit(1, 7); }
-    const f = { a, b, op, kind }, v = value(f);
-    if (op === "-" && b >= a) continue;
-    if (v < 1 || v > 100) continue;
-    if (kind === 1 && (op === "+" ? v > 100 : v < 10)) continue;
-    if ((kind === 2 || kind === 3 || kind === 4) && crosses(f)) continue;
-    if (kind === 4 && op === "-" && tensOf(a) <= tensOf(b)) continue;
-    if ((kind === 5 || kind === 6) && !crosses(f)) continue;
-    if (kind === 6 && op === "-" && tensOf(a) <= tensOf(b)) continue;
-    return f;
-  }
-  return { a: 30, b: 20, op, kind: 1 };                                // не случится, но экран не сломается
-}
-
-/* Круги «по нарастающей»: сначала лёгкое, к концу — через десяток; последним — снова лёгкий пример:
-   заканчиваем на удаче. С пучками — 8 примеров, в уме — 10 (признак перехода С4: «10 примеров, 9 верно»).
-   Сложение и вычитание по очереди — поровну */
-const PLAN = { pic: [1, 2, 3, 4, 5, 5, 6, 1], mind: [1, 2, 3, 4, 4, 5, 5, 6, 6, 1], col: [4, 4, 6, 6, 6, 4] };
-function hundredRound(mode) {
-  const kinds = PLAN[mode] || PLAN.pic, first = rnd(2) ? "+" : "-", out = [];
-  // столбиком ответ — две клетки: от 10 до 99
-  const fits = f => !out.some(x => x.a === f.a && x.b === f.b && x.op === f.op) && (mode !== "col" || (value(f) >= 10 && value(f) <= 99));
-  kinds.forEach((kind, i) => {
-    const op = i % 2 ? (first === "+" ? "-" : "+") : first;
-    let f = makeExample(kind, op);
-    for (let k = 0; k < 50 && !fits(f); k++) f = makeExample(kind, op);
-    out.push(f);
-  });
-  return out;
-}
-
-/* «Столбиком»: цифры по разрядам и точка. dot — "carry" (сложили единицы — вышел десяток, его запомнили)
-   или "borrow" (единиц не хватает — заняли десяток), null — без перехода. Точку ставят над десятками
-   первого числа: при сложении — когда единицы записаны, при вычитании — сразу, до счёта единиц */
-function columnModel(f) {
-  const v = value(f);
-  return { a: [tensOf(f.a), unitsOf(f.a)], b: [tensOf(f.b), unitsOf(f.b)], ans: [tensOf(v), unitsOf(v)],
-    dot: crosses(f) ? (f.op === "+" ? "carry" : "borrow") : null };
-}
-
-/* Цифры наоборот: 34 → 43. Нет такого числа (40, 44) — null */
-function swapDigits(n) {
-  const t = tensOf(n), u = unitsOf(n);
-  return n >= 10 && n < 100 && u && u !== t ? 10 * u + t : null;
-}
-
-/* Четыре ответа: верный и три рядом; все разные, от 0 до 100.
-   «Сколько тут?» (число n): переставленные цифры (34 → 43), на 1 больше или меньше, на 10 больше или меньше.
-   Пример: сначала то, что получается, если забыть про переход (47 + 18 → 55, 52 − 7 → 55),
-   потом ±1, ±10 и цифры наоборот */
-function options$2(right, first) {
-  const ok = v => Number.isInteger(v) && v >= 0 && v <= 100 && v !== right;
-  const out = [];
-  for (const v of first) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
-  for (let d = 2; out.length < 3 && d < 30; d++) for (const v of [right + d, right - d]) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
-  return shuffle([right, ...out]);
-}
-function tensOptions(n) {
-  const side = d => { const both = [n + d, n - d].filter(v => v >= 1 && v <= 100); return both.length > 1 && rnd(2) ? both.reverse() : both; };
-  const one = side(1), ten = side(10);                        // у 95 на 10 больше не бывает — тогда на 10 меньше
-  return options$2(n, [swapDigits(n), one[0], ten[0], one[1], ten[1]]);
-}
-function exampleOptions(f) {
-  const p = value(f), slip = crosses(f) ? [f.op === "+" ? p - 10 : p + 10] : [];
-  return options$2(p, [...slip, ...shuffle([p + 1, p - 1, p + 10, p - 10, swapDigits(p)])]);
-}
-
-/* «Сколько тут?»: 5 чисел — круглое, до 50, два больших, последним — маленькое (заканчиваем на удаче).
-   Цифры разные и единицы не ноль (кроме круглого): тогда «цифры наоборот» — тоже число */
-function tensRound() {
-  const pick = (from, to) => { for (;;) { const n = twoDigit(from, to); if (swapDigits(n)) return n; } };
-  const out = [10 * between$1(2, 9)];
-  for (const [from, to] of [[1, 4], [5, 9], [5, 9], [1, 2]]) {
-    let n = pick(from, to);
-    for (let k = 0; k < 30 && out.includes(n); k++) n = pick(from, to);
-    out.push(n);
-  }
-  return out;
-}
-
-/* ---------- Картинка: пучки и палочки ----------
-   Что нарисовано: {tens: [{c, x}], units: [{c, hl, x}]}. c — чьи: "a" — первое число (синие),
-   "b" — второе (оранжевые); hl — маркером; x — зачёркнуто (отняли).
-   Число n — n / 10 пучков и n % 10 палочек, все синие.
-   a + b: десятки a и десятки b рядом, единицы тоже; через десяток — маркером те десять палочек,
-     из которых выйдет новый пучок: все единицы a и сколько надо единиц b (47 + 18: 7 синих и 3 оранжевые).
-   a − b: число a; что отняли — зачёркнуто: палочки с конца, пучки с конца. Единиц не хватает — один пучок
-     развязали: его 10 палочек маркером рядом со своими; зачёркнуты свои и ещё сколько надо с конца развязанного,
-     как в «Через десяток»: 52 − 7 = 52 − 2 − 5 (4 пучка, 2 свои палочки и 5 из развязанного зачёркнуты). */
-function sticksModel(f) {
-  const rep = (n, item) => Array.from({ length: Math.max(0, n) }, () => ({ ...item }));
-  if (typeof f === "number") return { tens: rep(tensOf(f), { c: "a" }), units: rep(unitsOf(f), { c: "a" }) };
-  const ta = tensOf(f.a), ua = unitsOf(f.a), tb = tensOf(f.b), ub = unitsOf(f.b);
-  if (f.op === "+") {
-    const fill = ua + ub >= 10 ? 10 - ua : 0;
-    return { tens: [...rep(ta, { c: "a" }), ...rep(tb, { c: "b" })],
-      units: [...rep(ua, fill ? { c: "a", hl: true } : { c: "a" }), ...rep(ub, { c: "b" }).map((s, i) => (i < fill ? { ...s, hl: true } : s))] };
-  }
-  const borrow = ua < ub;
-  const tens = rep(borrow ? ta - 1 : ta, { c: "a" }), units = [...rep(ua, { c: "a" }), ...rep(borrow ? 10 : 0, { c: "a", hl: true })];
-  if (borrow) units.forEach((s, i) => { if (i < ua || i >= units.length - (ub - ua)) s.x = true; });   // свои и с конца развязанного
-  else for (let i = 0; i < ub; i++) units[units.length - 1 - i].x = true;                               // палочки — с конца
-  for (let i = 0; i < tb; i++) tens[tens.length - 1 - i].x = true;                                      // и пучки — с конца
-  return { tens, units };
-}
-/* Сколько осталось незачёркнутым — это и есть ответ (проверяет tests/hundred.spec.js) */
-const modelValue = m => 10 * m.tens.filter(t => !t.x).length + m.units.filter(u => !u.x).length;
-
-const cls = (base, s) => [base, s.c, s.hl ? "hl" : "", s.x ? "x" : ""].filter(Boolean).join(" ");
-const tensWord = n => plural(n, "десяток", "десятка", "десятков"), unitsWord = n => plural(n, "единица", "единицы", "единиц");
-/* «34 — это 3 десятка и 4 единицы», «30 — это 3 десятка» */
-function tensSay(n) {
-  const t = tensOf(n), u = unitsOf(n);
-  if (n === 100) return "100 — это 10 десятков";
-  return `${n} — это ${t ? `${t} ${tensWord(t)}` : ""}${t && u ? " и " : ""}${u ? `${u} ${unitsWord(u)}` : ""}`;
-}
-/* Пучок рисуем синей ручкой: 10 палочек, стянутых посередине, и красная лента. Палочки — от верха
-   к перетяжке и снова врозь (кривые), цвет — currentColor: синий у первого числа, оранжевый у второго */
-const BUNDLE = (() => {
-  const sticks = Array.from({ length: 10 }, (_, i) => {
-    const x = 2.5 + i * 2.55, w = 9.5 + i * 1;                         // вверху и внизу врозь, у ленты — тесно
-    return `M${x.toFixed(2)} 3C${x.toFixed(2)} 15 ${w} 21 ${w} 30C${w} 39 ${x.toFixed(2)} 45 ${x.toFixed(2)} 57`;
-  }).join("");
-  return `<svg viewBox="0 0 28 60" aria-hidden="true" focusable="false"><path d="${sticks}"/><rect x="7.5" y="26" width="13" height="8" rx="2.5"/></svg>`;
-})();
-/* Разметка картинки: пучок — <i class="bundle a">, палочка — <i class="stick a">; подписи «десятки» и «единицы» */
-function sticksHTML(f) {
-  const m = sticksModel(f);
-  // подпись — что нарисовано, а не ответ: «3 пучка и 4 палочки»
-  const what = n => [tensOf(n) ? `${tensOf(n)} ${plural(tensOf(n), "пучок", "пучка", "пучков")}` : "", unitsOf(n) ? `${unitsOf(n)} ${plural(unitsOf(n), "палочка", "палочки", "палочек")}` : ""].filter(Boolean).join(" и ");
-  const label = typeof f === "number" ? what(f) : `${text(f)}: ${f.op === "+" ? "синие и оранжевые пучки и палочки" : "пучки и палочки, что отняли, — зачёркнуты"}`;
-  const group = (list, base, name) => (list.length
-    ? `<span class="hund-grp ${base === "bundle" ? "tens" : "units"}"><span class="hund-row">${list.map(s => `<i class="${cls(base, s)}">${base === "bundle" ? BUNDLE : ""}</i>`).join("")}</span><small>${name}</small></span>` : "");
-  return `<div class="hund-pic" role="img" aria-label="${label}">${group(m.tens, "bundle", "десятки")}${group(m.units, "stick", "единицы")}</div>`;
-}
-
 /* =============================================================
    СЛОГИ ИЗ ВЫУЧЕННЫХ БУКВ — «Слоги из букв», ступень Ч2 «Слияние» (docs/metodika.md)
    Только чистые функции — без страницы и без S: их проверяет tests/read-data.spec.js в Node.
@@ -2211,473 +1881,6 @@ function findMoves(letters, withRev = false) {
 }
 
 /* =============================================================
-   СЛОВА И ФРАЗЫ — «Слова и фразы», ступень Ч3 (docs/metodika.md)
-   Только данные и чистые функции — без страницы и без S: проверяет tests/read-data.spec.js в Node.
-   Читать можно только то, в чём все буквы выучены (src/learned.js): canRead(текст, буквы).
-   Служебные слова (и, а, у, на, в, не) — тоже: исключений нет, иначе ребёнок упрётся
-   в незнакомую букву. Поэтому фразы с «в», «не», «это» приходят позже, с этими буквами.
-   Слова проверок звуков (кот, дом, шар…) здесь можно: это чтение, а не разбор звуков.
-   Все слова знакомы ребёнку 5–7 лет; нет грубых, двусмысленных и слов с «плавающим»
-   ударением (мука — мука, замок — замок, дома — дома): их не прочитать без подсказки.
-   ============================================================= */
-
-/* Слова для «Читаем слова» (без картинок), примерно в порядке групп букв методики */
-const WORD_LIST = [
-  // А У О И Ы · М С Л Н Р Ш Х
-  "мама", "мы", "ум", "усы", "оса", "осы", "сом", "сын", "сон", "сыр", "нос", "носы", "нора", "рама", "рис", "мир",
-  "лиса", "луна", "мыло", "муха", "мухи", "шар", "шары", "шум", "шина", "ухо", "уши", "сани", "сила", "малыш",
-  "малина", "машина", "сосна", "мох", "шалаш", "шалун", "хор", "мыши", "масло", "лимон", "ананас", "мишура", "слон",
-  "слоны", "Маша", "Миша", "Саша", "Нина", "Ира", "Рома", "Мила",
-  // К П Т
-  "кот", "коты", "кит", "киты", "кино", "окно", "кран", "крот", "куст", "лист", "мост", "торт", "суп", "сок", "рак",
-  "мак", "маки", "раки", "лук", "паук", "пума", "папа", "пол", "пух", "плот", "парк", "утка", "утки",
-  "утро", "тапки", "сумка", "кошка", "мышка", "мишка", "крошка", "лампа", "кукла", "куры", "каша", "карта", "марка",
-  "рамка", "ласты", "санки", "носки", "нитки", "ноты", "сито", "стол", "стул", "коса", "косы", "кора", "шапка",
-  "колпак", "улитка", "кактус", "рука", "руки", "рот", "туман", "матрос", "пилот", "клоун", "кукушка", "лопата",
-  "картошка", "капуста", "самокат", "ракушка", "котик", "листик", "листок", "Тима", "Паша",
-  // Й Э
-  "май", "мой", "сарай", "майка", "это", "эхо", "эти", "эскимо", "экран",
-  // Б Д Г В З Ж
-  "дом", "дым", "дуб", "дубы", "зуб", "зубы", "бусы", "банан", "барабан", "вода", "ворона", "волк", "жук", "жуки",
-  "нож", "лужа", "ужин", "жаба", "ваза", "вата", "ванна", "вилка", "гриб", "грибы", "гора", "горы", "нога", "ноги",
-  "рыба", "рыбка", "бант", "глаз", "глаза", "губы", "голова", "борода", "дорога", "город", "огород", "подарок",
-  "буква", "сова", "собака", "зонт", "зонтик", "звонок", "зима", "вагон", "ворота", "дрова", "трава", "диван",
-  "морж", "лыжи", "ложка", "кружка", "булка", "бублик", "банка", "баран", "кабан", "дождик", "робот", "лодка",
-  "облако", "сапоги", "бабушка", "кувшин", "тыква", "морковка", "помидор", "арбуз", "автобус", "иголка", "дракон",
-  "зайка", "Вова", "Дима", "Гоша", "Вика", "Лиза", "Даша",
-  // Е Ё Ю Я
-  "лес", "мёд", "ёж", "ёлка", "ёжик", "яма", "юла", "утюг", "клюв", "лёд", "небо", "река", "репа", "сено",
-  "весна", "ветер", "дети", "лето", "перо", "енот", "яблоко", "ягода", "юбка", "мел", "мех", "белка", "лейка", "ведро",
-  "ветка", "дерево", "берёза", "лев", "песок", "пенёк", "зебра", "змея", "земля", "ракета", "пакет", "самолёт",
-  "вертолёт", "котёнок", "утёнок", "слонёнок", "люстра", "люк", "Петя", "Катя", "Ваня", "Юля", "Юра", "Лена", "Света",
-  // Ь
-  "соль", "конь", "день", "пень", "тень", "коньки", "гусь", "лось", "руль", "ель", "лошадь", "мышь", "кровать",
-  "тетрадь", "медведь", "ладонь", "огонь", "пальто", "письмо", "олень", "тюлень",
-  // Ч Щ Ц Ф Ъ
-  "чай", "час", "мяч", "луч", "ключ", "щи", "щука", "щенок", "птица", "цирк", "цветок", "курица", "огурец", "шарф",
-  "фонарь", "флаг", "кофта", "фото", "подъезд", "чайник", "чашка", "очки", "ночь", "дочь", "печка", "бочка", "ручка",
-  "речка", "сачок", "качели", "чудо", "черепаха", "щётка", "ящик", "плащ", "овощи", "роща", "цыплёнок", "цапля",
-  "лицо", "кольцо", "крыльцо", "яйцо", "овца", "улица", "пуговица", "фантик", "футбол", "фрукты", "телефон", "шкаф",
-  "жираф", "ферма", "фея", "конфета", "фонарик", "фартук", "пчела", "ножницы", "варежка", "звезда", "хлеб"
-];
-
-const VOWEL = /[аеёиоуыэюя]/g;
-const syllables = w => (w.toLowerCase().match(VOWEL) || []).length;
-/* Буквы текста — заглавными, без знаков и пробелов (ударение U+0301 тоже не буква) */
-const lettersOf = text => [...text.toUpperCase().replace(/[^А-ЯЁ]/g, "")];
-/* Можно прочитать: каждая буква текста — среди выученных */
-const canRead = (text, letters) => lettersOf(text).every(L => letters.includes(L));
-
-/* Слова с картинкой (src/pictures.js) — для «Прочитай и найди»: не длиннее трёх слогов */
-const PIC_WORDS = PICTURES.map(p => p.w).filter(w => syllables(w) <= 3);
-/* Все слова для «Читаем слова»: список и слова с картинками */
-const READ_WORDS = [...new Set([...WORD_LIST, ...PIC_WORDS])];
-
-/* Отвлекающая картинка заметно другая: другое слово, другая первая и другая последняя буква
-   (кот — кит, шар — сыр, рука — муха рядом не ставим) */
-const farFrom = (a, b) => a !== b && a[0] !== b[0] && a.at(-1) !== b.at(-1);
-
-const FIND_N = 10, READ_N = 10, PHRASE_N = 6, MIN_WORDS = 4, MIN_PHRASES = 3;
-/* n из списка: каждое по разу, а если мало — по второму кругу; одно и то же два раза подряд — нет */
-function cycle(list, n) {
-  const out = [];
-  while (list.length && out.length < n) {
-    const batch = shuffle(list);
-    if (batch.length > 1 && batch[0] === out[out.length - 1]) [batch[0], batch[1]] = [batch[1], batch[0]];
-    out.push(...batch.slice(0, n - out.length));
-  }
-  return out;
-}
-
-const picWordsFor = letters => PIC_WORDS.filter(w => canRead(w, letters));
-const readWordsFor = letters => READ_WORDS.filter(w => canRead(w, letters));
-
-/* «Прочитай и найди»: слово и три картинки, его — одна. Отвлекающие — из всех картинок, далёкие
-   и от слова, и друг от друга. Мало слов (меньше 4) — круга нет: [] */
-function findRound(letters) {
-  const words = picWordsFor(letters);
-  if (words.length < MIN_WORDS) return [];
-  const all = PICTURES.map(p => p.w);
-  return cycle(words, FIND_N).map(w => {
-    const others = shuffle(all.filter(x => farFrom(x, w)));
-    const a = others[0], b = others.find(x => farFrom(x, a));
-    const pics = shuffle([w, a, b]);
-    return { w, pics, k: pics.indexOf(w) };
-  });
-}
-/* «Читаем слова»: 10 слов, сначала короткие (по числу слогов) */
-function readRound(letters) {
-  const words = readWordsFor(letters);
-  if (words.length < MIN_WORDS) return [];
-  return cycle(words, READ_N).map((w, i) => ({ w, i })).sort((x, y) => syllables(x.w) - syllables(y.w) || x.i - y.i).map(x => x.w);
-}
-
-/* ---------- Фразы ----------
-   pick — фраза и две картинки: нажать ту, о которой фраза (pic); вторая — далёкая и не упомянута во фразе.
-   yes  — вопрос «Да» или «Нет» к картинке pic: «Тут кот?» под котом — да, «Тут кит?» под котом — нет
-          (тут надо прочитать каждую букву), «Кит летит?» — нет. Ответ однозначный: что видно на картинке
-          или что знает любой пятилетний. Да и Нет — поровну */
-const PHRASES = [
-  { t: "Кот спит.", pic: "кот" }, { t: "Кит плыл.", pic: "кит" }, { t: "Шар лопнул.", pic: "шар" },
-  { t: "Суп кипит.", pic: "суп" }, { t: "Муха спит.", pic: "муха" }, { t: "Паук на нити.", pic: "паук" },
-  { t: "Наш торт.", pic: "торт" }, { t: "У мышки сыр.", pic: "сыр" }, { t: "Машина стоит.", pic: "машина" },
-  { t: "Мама мыла руки.", pic: "рука" }, { t: "Шапка мала.", pic: "шапка" }, { t: "Кактус у окна.", pic: "кактус" },
-  { t: "Мама накрыла стол.", pic: "стол" }, { t: "Улитка у куста.", pic: "улитка" }, { t: "Усы у кота.", pic: "усы" },
-  { t: "Рыба плывёт.", pic: "рыба" }, { t: "Сова не спит.", pic: "сова" }, { t: "Ракета летит.", pic: "ракета" },
-  { t: "Самолёт летит.", pic: "самолёт" }, { t: "Жук ползёт.", pic: "жук" }, { t: "Ёж спит.", pic: "ёж" },
-  { t: "Банан жёлтый.", pic: "банан" }, { t: "Звезда горит.", pic: "звезда" }, { t: "Дом большой.", pic: "дом" },
-  { t: "Лодка плывёт.", pic: "лодка" }, { t: "Гриб растёт.", pic: "гриб" }, { t: "Пчела летит.", pic: "пчела" },
-  { t: "Чайник кипит.", pic: "чайник" }, { t: "Зайка прыгает.", pic: "зайка" }, { t: "Енот моет лапы.", pic: "енот" },
-  { t: "Робот шагает.", pic: "робот" }, { t: "Тыква большая.", pic: "тыква" }, { t: "Облако плывёт.", pic: "облако" },
-  { t: "Конфета сладкая.", pic: "конфета" }, { t: "Хлеб тёплый.", pic: "хлеб" }, { t: "Жираф высокий.", pic: "жираф" },
-  { t: "Дракон добрый.", pic: "дракон" }, { t: "Юла кружится.", pic: "юла" }, { t: "Щётка для зубов.", pic: "щётка" },
-  { t: "Цыплёнок пищит.", pic: "цыплёнок" }, { t: "Фонарик светит.", pic: "фонарик" }, { t: "Ложка в супе.", pic: "ложка" },
-  { t: "Яблоко красное.", pic: "яблоко" }, { t: "Иголка острая.", pic: "иголка" }, { t: "Варежка тёплая.", pic: "варежка" },
-  { t: "Арбуз сладкий.", pic: "арбуз" }, { t: "Нож острый.", pic: "нож" },
-  { t: "Тут кот?", pic: "кот", yes: true }, { t: "Тут кит?", pic: "кот", yes: false },
-  { t: "Тут шар?", pic: "шар", yes: true }, { t: "Тут сыр?", pic: "шар", yes: false },
-  { t: "Тут муха?", pic: "муха", yes: true }, { t: "Тут паук?", pic: "муха", yes: false },
-  { t: "Тут суп?", pic: "суп", yes: true }, { t: "Тут торт?", pic: "суп", yes: false },
-  { t: "Тут рука?", pic: "рука", yes: true }, { t: "Тут шапка?", pic: "стол", yes: false },
-  { t: "Тут кактус?", pic: "кактус", yes: true }, { t: "Тут машина?", pic: "улитка", yes: false },
-  { t: "У кота усы?", pic: "кот", yes: true }, { t: "Сыр кипит?", pic: "сыр", yes: false },
-  { t: "Это кот?", pic: "кот", yes: true }, { t: "Это шар?", pic: "сыр", yes: false },
-  { t: "Сова летает?", pic: "сова", yes: true }, { t: "Кит летит?", pic: "кит", yes: false },
-  { t: "Самолёт летает?", pic: "самолёт", yes: true }, { t: "Рыба летает?", pic: "рыба", yes: false },
-  { t: "Пчела летает?", pic: "пчела", yes: true }, { t: "Улитка летает?", pic: "улитка", yes: false },
-  { t: "Шар красный?", pic: "шар", yes: true }, { t: "Кот лает?", pic: "кот", yes: false },
-  { t: "Яблоко красное?", pic: "яблоко", yes: true }, { t: "Банан синий?", pic: "банан", yes: false },
-  { t: "Ёж колючий?", pic: "ёж", yes: true }, { t: "Жираф маленький?", pic: "жираф", yes: false },
-  { t: "Торт сладкий?", pic: "торт", yes: true }, { t: "Сыр сладкий?", pic: "сыр", yes: false },
-  { t: "Рыба плавает?", pic: "рыба", yes: true }, { t: "Дом летает?", pic: "дом", yes: false },
-  { t: "У жирафа длинная шея?", pic: "жираф", yes: true }, { t: "У рыбы есть ноги?", pic: "рыба", yes: false },
-  { t: "Тыква оранжевая?", pic: "тыква", yes: true }, { t: "Робот живой?", pic: "робот", yes: false }
-];
-const isYes = p => typeof p.yes === "boolean";
-/* Упомянута ли картинка во фразе: по началу слова («кота» — это кот, «зубов» — зуб, «супе» — суп) */
-const mentions = (t, w) => (t.toLowerCase().match(/[а-яё]+/g) || []).some(x => x.startsWith(w.slice(0, Math.min(3, w.length))));
-const phrasesFor = letters => PHRASES.filter(p => canRead(p.t, letters));
-
-/* Круг фраз — 6: поровну «про какую картинку» и «да или нет», по очереди; мало (меньше 3) — [] */
-function phraseRound(letters) {
-  const list = phrasesFor(letters);
-  if (list.length < MIN_PHRASES) return [];
-  const yes = shuffle(list.filter(isYes)), pick = shuffle(list.filter(p => !isYes(p)));
-  const half = Math.ceil(PHRASE_N / 2);
-  const ny = Math.min(yes.length, Math.max(half, PHRASE_N - pick.length)), np = Math.min(pick.length, PHRASE_N - ny);
-  const a = pick.slice(0, np), b = yes.slice(0, ny), out = [];
-  for (let i = 0; out.length < np + ny; i++) { if (a[i]) out.push(a[i]); if (b[i]) out.push(b[i]); }
-  const all = PICTURES.map(p => p.w);
-  return out.map(p => {
-    if (isYes(p)) return { t: p.t, type: "yes", pic: p.pic, yes: p.yes };
-    const alt = shuffle(all.filter(x => farFrom(x, p.pic) && !mentions(p.t, x)))[0];
-    const pics = shuffle([p.pic, alt]);
-    return { t: p.t, type: "pick", pics, k: pics.indexOf(p.pic) };
-  });
-}
-
-/* =============================================================
-   ВХОДНАЯ ПРОВЕРКА ДЛЯ НОВОЙ СЕМЬИ — «Узнаем, с чего начать» (docs/metodika.md, «Входная проверка»)
-   Только данные и чистые функции — без страницы и без S: проверяет tests/entry-check.spec.js в Node.
-   Экраны — src/overlays/entry-check.js (детский, «Покажи, что умеешь») и src/screens/check.js (родителю).
-
-   Две линии — чтение и счёт. В каждой короткие пробы по нарастающей: проба ступени n — это
-   её признак перехода коротко («уже умеет то, что осваивают на n»). Получилось — следующая проба;
-   не получилось — линия остановлена, ступень найдена: n (там и начнём). Прошёл все — последняя
-   ступень (Ч7, С8). Где ответ выбирают из нескольких, его можно угадать — поэтому проба из
-   нескольких ходов: из 4 ходов 3 с первого раза (угадать так — около 5%); где слушать надо
-   (читает вслух) — отмечает родитель: «Получилось» / «Не получилось».
-   ============================================================= */
-
-/* Чтение. n — ступень, которую проверяет проба; kind — как она устроена:
-   pick  — ходы с ответом из нескольких (нажимает ребёнок), mark — отмечает родитель,
-   grid  — родитель отмечает знакомые буквы в сетке, sent — читает и отвечает на вопросы */
-const READ_PROBES = [
-  { id: "sound", n: 0, kind: "pick", name: "Первый звук" },
-  { id: "abc", n: 1, kind: "grid", name: "Буквы" },
-  { id: "syl", n: 2, kind: "mark", name: "Слоги" },
-  { id: "words", n: 3, kind: "mark", name: "Слова" },
-  { id: "hard", n: 4, kind: "mark", name: "Трудные слоги", early: 3 },   // букв знает не все — ещё Ч3: в трудных слогах все буквы до Ь
-  { id: "sent", n: 5, kind: "sent", name: "Предложения с вопросами" },
-  { id: "text", n: 6, kind: "mark", name: "Текст" }
-];
-/* Счёт: все пробы — ходы с ответом из нескольких */
-const COUNT_PROBES = [
-  { id: "cnt", n: 0, name: "Сколько предметов" },
-  { id: "c1", n: 1, name: "Состав 5 и 10" },
-  { id: "c2", n: 2, name: "Примеры до 10" },
-  { id: "c3", n: 3, name: "Через десяток" },
-  { id: "c4", n: 4, name: "До 100" },
-  { id: "c5", n: 5, name: "Счёт группами" },
-  { id: "c6", n: 6, name: "Умножение на 2, 5, 10" },
-  { id: "c7", n: 7, name: "Таблица умножения" },
-  { id: "c8", n: 8, name: "Деление" }
-];
-const PROBES = { read: READ_PROBES, count: COUNT_PROBES };
-const TOP = { read: 7, count: 8 };           // прошёл все пробы линии — последняя ступень
-
-const MOVES = 4, PASS = 3;                    // из 4 ходов — 3 с первого раза
-const CNT_MOVES = 2;                          // «Сколько?» — два хода, оба с первого раза (признак С0: «10 предметов без ошибок»)
-/* Проба с ходами пройдена: ok — сколько ходов с первого раза, of — сколько всего */
-const pickPassed = (id, ok, of) => (id === "cnt" ? ok === of : ok >= Math.min(PASS, of));
-
-/* ---------- Чтение ---------- */
-/* Буквы: дальше слогов не идём, пока он не знает хотя бы трёх гласных и двух согласных —
-   иначе слогов не сложить (слоги — только из знакомых букв, как в «Слогах из букв») */
-const lettersEnough = letters => letters.filter(isVowel).length >= 3 && letters.filter(isCons).length >= 2;
-/* Трудные слоги (Ч4) — нужны все буквы до Я: Й, Е, Ё, Ю, Я и Ь в них есть. Ъ, Ч, Щ, Ц, Ф — по желанию */
-const ALL_FOR_HARD = ABC.slice(0, ABC.indexOf("Ь") + 1);
-const lettersAll = letters => ALL_FOR_HARD.every(L => letters.includes(L));
-const sortABC = letters => ABC.filter(L => letters.includes(L));
-
-/* «Первый звук»: 4 хода из круга «Звуков» — три картинки, на нужный звук одна */
-const soundMoves = () => soundRound("first").slice(0, MOVES);
-/* Простые буквы для слогов и слов: гласные А О У Ы И и твёрдые согласные первых групп и пятой (до Ж).
-   Ч2 и Ч3 — это слияние и слова, а не мягкие и трудные слоги: те — проба Ч4 */
-const EASY = new Set(["А", "О", "У", "Ы", "И", ..."МСЛНРШХКПТБДГВЗЖ"]);
-const easyOf = letters => sortABC(letters).filter(L => EASY.has(L));
-/* Слоги — 6 открытых слогов из знакомых простых букв, заглавными */
-const SYL_N = 6;
-const sylProbe = letters => spread(openSyllables(easyOf(letters)), SYL_N);
-/* Слова — 5 слов из знакомых букв: сначала в два слога (не односложные — их можно узнать целиком), мало — какие есть.
-   Меньше 4 слов — пробы нет: из знакомых букв слов пока не сложить */
-const WORD_N = 5;
-function wordProbe(letters) {
-  const easy = readWordsFor(easyOf(letters)).filter(w => w === w.toLowerCase());
-  const all = easy.length >= 4 ? easy : readWordsFor(sortABC(letters)).filter(w => w === w.toLowerCase());
-  if (all.length < 4) return [];
-  const two = shuffle(all.filter(w => syllables(w) === 2)), rest = shuffle(all.filter(w => syllables(w) !== 2));
-  return [...two, ...rest].slice(0, WORD_N);
-}
-/* Трудные слоги (Ч4): стечения, мягкие Я–Ё–Е–Ю, Ь, Й, ЖИ–ШИ, ЧА–ЩУ — по одному каждого вида */
-const HARD = ["СТО", "КРА", "ЛЯ", "НЁ", "ДЕНЬ", "МАЙ", "ЖИ", "ЩУ"];
-/* Предложения с вопросами (Ч5): текст на 20–30 слов, два вопроса по три ответа; верный — первый в списке */
-const SENT = {
-  t: ["У Тани есть кот Мурзик.", "Он рыжий и пушистый.", "Утром Мурзик спит на окне.", "А вечером он играет с мячиком."],
-  qs: [
-    { q: "Как зовут кота?", a: ["Мурзик", "Барсик", "Пушок"] },
-    { q: "Где кот спит утром?", a: ["на окне", "на диване", "в коробке"] }
-  ]
-};
-/* Текст (Ч6): 60–70 слов — бегло и пересказал своими словами, это уже Ч7 «Беглость» */
-const TEXT = {
-  name: "На речке",
-  t: ["Летом мы с дедушкой ходили на речку.", "Дедушка взял удочки, а я — ведро и хлеб.",
-    "Мы долго сидели на берегу и смотрели на поплавки.", "Вдруг мой поплавок дёрнулся и ушёл под воду.",
-    "Я потянул удочку, и на крючке забилась серебристая рыбка.", "Дедушка помог мне её снять и сказал, что я настоящий рыбак.",
-    "Вечером бабушка пожарила рыбу, и мы ели её все вместе."]
-};
-
-/* ---------- Счёт ---------- */
-const between = (from, to) => from + rnd(to - from + 1);
-const range$1 = (from, to) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
-/* Четыре ответа: верный и три рядом (first — сначала эти), все разные, от lo до hi */
-function options$1(right, first, lo = 0, hi = 100) {
-  const ok = v => Number.isInteger(v) && v >= lo && v <= hi && v !== right;
-  const out = [];
-  for (const v of first) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
-  for (let d = 1; out.length < 3 && d < 50; d++) for (const v of [right + d, right - d]) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
-  return shuffle([right, ...out]);
-}
-/* Пример: q — что на экране («3 + ? = 5»), a — верный ответ, opts — четыре ответа */
-const ex = (q, a, near, lo, hi) => ({ q, a, opts: options$1(a, near, lo, hi) });
-const plus = (a, b) => `${a} + ${b}`, minus = (a, b) => `${a} − ${b}`;
-
-/* С0: «Сколько?» — предметы лежат неровно, ответ — цифра 1–10; второй ход — всегда 10 */
-function cntMoves() {
-  const kinds = shuffle(COUNT_THINGS);
-  return [between(5, 8), 10].map((n, i) => ({ n, kind: kinds[i], place: scatter(n, 5, 4, 6, 3) }));
-}
-/* С1: состав 5 и 10 — «3 + ? = 5», «10 − 4 = ?»; С2: остальные примеры до 10 в уме;
-   С3: через десяток; по очереди сложение и вычитание */
-const PAIRS$1 = [...range$1(1, 4).map(a => [a, 5]), ...range$1(1, 9).map(a => [a, 10])];
-function c1Moves() {
-  return shuffle(PAIRS$1).slice(0, MOVES).map(([a, s], i) => (i % 2
-    ? ex(`${minus(s, a)} = ?`, s - a, [s - a + 1, s - a - 1, a], 0, 10)
-    : ex(`${plus(a, "?")} = ${s}`, s - a, [s - a + 1, s - a - 1, s], 0, 10)));
-}
-const ADD10 = range$1(2, 7).flatMap(a => range$1(2, 9 - a).filter(b => a + b !== 5 && a + b !== 10).map(b => [a, b]));
-const ADD20 = range$1(2, 9).flatMap(a => range$1(2, 9).filter(b => a + b > 10).map(b => [a, b]));
-function sumMoves(list) {
-  return shuffle(list).slice(0, MOVES).map(([a, b], i) => (i % 2
-    ? ex(`${minus(a + b, b)} = ?`, a, [a + 1, a - 1, a + b + b, a + 2], 1, 20)
-    : ex(`${plus(a, b)} = ?`, a + b, [a + b + 1, a + b - 1, Math.abs(a - b), a + b - 10], 1, 20)));
-}
-/* С4: до 100 — двузначное ± однозначное, ± круглые десятки, двузначное ± двузначное, с переходом */
-function c4Moves() {
-  return [[2, "+"], [3, "-"], [4, "+"], [5, "-"]].map(([kind, op]) => {
-    let f = makeExample(kind, op);
-    for (let k = 0; k < 50 && value(f) < 11; k++) f = makeExample(kind, op);   // «31 − 30 = 1» — это не про сотню
-    const opts = exampleOptions(f);
-    return { q: `${text(f)} = ?`, a: value(f), opts };
-  });
-}
-/* С5: цепочка — три числа, какое дальше? По 2, 5, 10 и 3 */
-function c5Moves() {
-  return [2, 5, 10, 3].map(s => {
-    const start = s === 10 ? between(1, 9) : s * between(1, 4) + (s === 2 ? rnd(2) : between(0, s - 1));
-    const nums = [0, 1, 2].map(i => start + i * s), a = start + 3 * s;
-    return { q: `${nums.join(", ")}, ?`, a, opts: options$1(a, [a + 1, a - 1, a - s + 1, a + s], 1, 100) };
-  });
-}
-/* С6: × 2, × 5, × 10; С7: × 3, × 4, × 6 — × 9. Ответы рядом: на множитель больше и меньше и сложение вместо умножения */
-function multMoves(rows, cols) {
-  const facts = rows.flatMap(a => cols.map(b => [a, b]));
-  return shuffle(facts).slice(0, MOVES).map(([a, b]) => {
-    const [x, y] = rnd(2) ? [a, b] : [b, a], p = a * b;
-    return { q: `${x} × ${y} = ?`, a: p, opts: options$1(p, [p + a, p - a, a + b, p + b], 1, 100) };
-  });
-}
-/* С8: деление из таблицы умножения — те же ответы, что в «Делении» */
-function c8Moves() {
-  return shuffle(DIV_FACTS.filter(f => f.d > 2 && f.q > 2)).slice(0, MOVES).map(f => ({ q: `${f.n} : ${f.d} = ?`, a: f.q, opts: divOptions(f) }));
-}
-
-/* Ходы пробы. letters — знакомые буквы (для слогов и слов) */
-function probeMoves(id, letters = []) {
-  switch (id) {
-    case "sound": return soundMoves();
-    case "syl": return sylProbe(letters);
-    case "words": return wordProbe(letters);
-    case "hard": return HARD;
-    case "cnt": return cntMoves();
-    case "c1": return c1Moves();
-    case "c2": return sumMoves(ADD10);
-    case "c3": return sumMoves(ADD20);
-    case "c4": return c4Moves();
-    case "c5": return c5Moves();
-    case "c6": return multMoves([2, 5, 10], range$1(2, 9));
-    case "c7": return multMoves([3, 4, 6, 7, 8, 9], range$1(3, 9));
-    case "c8": return c8Moves();
-    default: return [];
-  }
-}
-
-/* Итог линии по ответам. done — пройденные пробы по порядку: [{id, ok: true | false}];
-   letters — знакомые буквы (для чтения). Ступень — та, на пробе которой остановились;
-   пробы, которой нельзя дать (мало букв для слогов, слов или трудных слогов), — тоже остановка.
-   Возвращает { n, stop: id пробы, на которой остановились, или null — прошёл все } */
-function lineResult(line, done) {
-  const list = PROBES[line];
-  for (const p of list) {
-    const r = done.find(x => x.id === p.id);
-    if (!r) return { n: p.early ?? p.n, stop: p.id };      // пробы не было: не хватило букв
-    if (!r.ok) return { n: p.n, stop: p.id };
-  }
-  return { n: TOP[line], stop: null };
-}
-/* Что дальше в линии: следующая проба или null — линия остановлена (не получилось) или пройдена.
-   Чтение: после букв — слоги, только если букв хватает; трудные слоги — если знает все буквы до Ь;
-   слов из знакомых букв не сложить — тоже остановка */
-function nextProbe(line, done, letters = []) {
-  if (done.some(x => !x.ok)) return null;
-  const p = PROBES[line][done.length];
-  if (!p) return null;
-  if (p.id === "syl" && !lettersEnough(letters)) return null;
-  if (p.id === "hard" && !lettersAll(letters)) return null;
-  if (p.id === "words" && wordProbe(letters).length < 4) return null;
-  return p;
-}
-
-/* --- Входная проверка: экраны родителя (детский — src/overlays/entry-check.js) ---
-   Начало: что это, сколько времени, «Начать», «Выберу сам» (к ступеням в настройках).
-   Итог (ui.chk.phase = done): ступени по линиям, что получилось по пробам и кнопка «Начать» —
-   только она пишет в S: ступени — в S.stage (как выбор родителя), отмеченные буквы — в S.letters,
-   когда была проверка — в S.check = {d, read, count}. Слово «проверка» — только здесь, у родителя. */
-
-/* Предлагать проверку на главной: новая семья — ступени не выбраны вручную, чтение неизвестно,
-   занятий не было и проверку ещё не проходили. Мирону и старым копиям с историей — ничего */
-const checkOffer = () => !S.check && !stageManual("read") && !stageManual("count") && stageNow("read") === null && !S.sessions.length;
-
-function checkCallout() {
-  return `<div class="callout check-offer"><p><b>Узнаем, с чего начать?</b> Входная проверка — 10–15 минут: короткие пробы по чтению и счёту покажут ступени, и в «Тренажёрах» сверху будет нужное.</p>
-    <div class="tool-row"><button class="btn primary" data-act="go" data-to="check">Пройти проверку</button><button class="btn" data-act="checkSelf">Выберу сам</button></div></div>`;
-}
-
-/* Итог по ответам: {read: {n, stop}, count: {n, stop}} */
-const checkResult = g => ({ read: lineResult("read", g.done.read), count: lineResult("count", g.done.count) });
-
-function lineList(line, g, res) {
-  const done = g.done[line];
-  const rows = PROBES[line].map(p => {
-    const r = done.find(x => x.id === p.id);
-    if (r) return `<li class="${r.ok ? "ok" : "stop"}"><b>${p.name}</b> — ${r.got}${r.ok ? "" : ". Здесь и начнём"}</li>`;
-    if (p.id === res.stop) return `<li class="stop"><b>${p.name}</b> — пока рано${line === "read" ? ": не хватает знакомых букв" : ""}. Здесь и начнём</li>`;
-    return "";
-  }).join("");
-  return `<ol class="check-list">${rows}</ol>`;
-}
-
-function checkView() {
-  const g = ui.chk;
-  if (g && g.phase === "done") {
-    const res = checkResult(g), read = STAGES.read[res.read.n], count = STAGES.count[res.count.n];
-    return `
-    ${topbar("Входная проверка")}
-    <h1 class="hand">Итог входной проверки</h1>
-    <p class="lead check-sum">Чтение — <b>${stageLabel(read)}</b>, счёт — <b>${stageLabel(count)}</b>.</p>
-    <section class="part">
-      <h2 class="hand">Чтение</h2>
-      ${lineList("read", g, res.read)}
-      <p class="hint">Осваиваем: ${read.about}. Дальше — когда ${read.next}.</p>
-      ${g.letters.length ? `<p class="hint">${g.letters.length === ABC.length ? "Все 33 буквы станут зелёными в «Буквах»." : `Знакомые буквы (${g.letters.length}) станут зелёными в «Буквах»: ${g.letters.join(" ")}. Остальные — по одной, по порядку.`}</p>` : ""}
-      <h2 class="hand">Счёт</h2>
-      ${lineList("count", g, res.count)}
-      <p class="hint">Осваиваем: ${count.about}. Дальше — когда ${count.next}.</p>
-    </section>
-    <button class="btn primary big" data-act="checkSave">Начать</button>
-    <p class="hint">Ступени можно поменять в любой момент: Настройки → «Ступени».</p>
-    <div class="tool-row"><button class="btn" data-act="checkGo">Пройти заново</button></div>`;
-  }
-  return `
-  ${topbar("Входная проверка")}
-  <h1 class="hand">Узнаем, с чего начать</h1>
-  <p class="lead">Входная проверка — 10–15 минут. Ребёнок отвечает на своём экране, ты ведёшь: говоришь звуки, слушаешь, как он читает, и отмечаешь.</p>
-  <ol class="check-steps">
-    <li><b>Чтение:</b> первый звук в слове → какие буквы знает (отметишь в таблице из 33 букв) → слоги → слова → трудные слоги → предложения с вопросами → текст.</li>
-    <li><b>Счёт:</b> сколько предметов → состав 5 и 10 → примеры до 10 → через десяток → до 100 → счёт группами → умножение → деление.</li>
-  </ol>
-  <p class="hint">Пробы идут по нарастающей. Как только что-то не получилось — эта часть останавливается: ступень найдена, с неё и начнёте. Не подсказывай — так точнее. В конце покажем итог, ступени запишутся только по кнопке «Начать».</p>
-  ${S.check ? `<p class="hint">Прошлая проверка — ${humanDate(S.check.d)}: чтение ${STAGES.read[S.check.read] ? STAGES.read[S.check.read].code : "—"}, счёт ${STAGES.count[S.check.count] ? STAGES.count[S.check.count].code : "—"}.</p>` : ""}
-  <button class="btn primary big" data-act="checkGo">Начать проверку</button>
-  <div class="tool-row"><button class="btn" data-act="checkSelf">Выберу сам</button></div>`;
-}
-
-/* ---------- «Цепочки» (ступень С5, с 1.7.0): счёт группами, данные без страницы и без S ----------
-   Тренажёр — src/overlays/chain.js (прежняя «Цепочка по два»). Модуль зависит только от utils:
-   его проверяет tests/chain.spec.js прямо в Node.
-   Цепочка — 10 чисел с шагом 2, 3, 5 или 10, вперёд или назад, от любого числа; все от 1 до 100.
-   По 2 вперёд — как было всегда: от нечётного или чётного числа 1–10 (те же вызовы Math.random,
-   в том же порядке: в тестах он подменён, и прежние раскладки не должны сдвинуться).
-   По 2 назад тоже бывает от нечётного и от чётного: признак перехода С5 — «цепочки без сбоев,
-   по 2 — и от нечётного». */
-const CHAIN_STEPS = [2, 3, 5, 10];
-const CHAIN_LEN = 10;
-const STEP_WORD = { 2: "два", 3: "три", 5: "пять", 10: "десять" };
-
-/* С какого числа: [от, до] — так, чтобы вся цепочка была от 1 до 100 */
-const STARTS = {
-  up: { 3: [1, 20], 5: [1, 10], 10: [1, 10] },
-  down: { 2: [19, 39], 3: [28, 50], 5: [46, 60], 10: [91, 100] }
-};
-
-/* Начало цепочки: {start, kind}; kind — "odd" | "even" у шага 2, иначе null */
-function chainStart(step, back, kind) {
-  if (step === 2) {
-    const odd = kind === "odd" || (kind !== "even" && Math.random() < 0.5);
-    let start = back ? STARTS.down[2][0] + rnd(STARTS.down[2][1] - STARTS.down[2][0] + 1) : 1 + rnd(9);
-    if (odd !== (start % 2 === 1)) start++;
-    return { start, kind: odd ? "odd" : "even" };
-  }
-  const [from, to] = STARTS[back ? "down" : "up"][step];
-  return { start: from + rnd(to - from + 1), kind: null };
-}
-/* Числа цепочки по порядку */
-const chainNums = (start, step, back, len = CHAIN_LEN) => Array.from({ length: len }, (_, i) => start + (back ? -i : i) * step);
-/* Имя цепочки в S.rounds: «chain-3», «chain-3-back» */
-const chainKey = (step, back) => `chain-${step}${back ? "-back" : ""}`;
-
-/* =============================================================
    ИЗ КАКИХ БУКВ СКЛАДЫВАТЬ СЛОГИ И СЛОВА — «Слоги из букв» (Ч2) и «Слова и фразы» (Ч3)
    Ч1–Ч3 идут вперемешку: выучил М — уже читает МА и «мама». Поэтому слоги и слова —
    только из выученных букв:
@@ -2714,134 +1917,6 @@ function lettersLine({ list, all }) {
 function passedTwoDays(t, test) {
   const list = roundsOf(t), days = [...new Set(list.map(r => r.d))].slice(-2);
   return days.length === 2 && days.every(d => list.some(r => r.d === d && test(r)));
-}
-
-/* =============================================================
-   «ПОРА НА СЛЕДУЮЩУЮ СТУПЕНЬ» — общая подсказка родителю (на главной и в итоге занятия)
-   Методика: дальше — когда признак перехода выполнен два дня подряд; приложение подсказывает,
-   решает родитель. Здесь собраны признаки, которые можно измерить по данным тренажёров:
-   чтение  Ч0 — «Первый звук» 9 из 10 (S.rounds «sounds»), два дня подряд;
-           Ч1 — вся первая группа букв (А У О И Ы) и хотя бы одна согласная — зелёные: узнаёт с первого
-                раза в двух разных днях; из них уже складываются первые слоги (решение: Ч1–Ч3 идут
-                вперемешку, на Ч2 нужны гласные и согласная, а не весь алфавит);
-           Ч2 — «Слияние» 20 из 20 два дня подряд; Ч3 — «Читаем слова» 10 из 10 не по буквам два дня
-                подряд; Ч5 — «Предложения» 2 из 3 два дня подряд;
-   счёт    С0 — круг «Посчитай» (в каждом есть 10 предметов) весь с первого раза, два дня подряд;
-           С1 — все пары до 5 и до 10 (3 + 2, 5 − 3, 6 + 4, 10 − 6) в «Примерах до 10» зелёные:
-                в уме с первого раза в двух разных днях;
-           С2 — «Примеры до 10» в уме: 10 примеров не дольше минуты, 9 с первого раза, два дня подряд;
-           С3 — «Через десяток» в уме: 10 примеров, 9 с первого раза, два дня подряд;
-           С4 — «До 100» в уме: 10 примеров, 9 с первого раза, два дня подряд;
-           С5 — все цепочки вперёд (по 2, 3, 5, 10) без сбоев в двух разных днях;
-           С7 — все 44 клетки таблицы умножения зелёные.
-   Не измеряются — решает родитель сам: Ч4 (таблица без запинок за минуту — читает вслух),
-   Ч6 (уровни текстов — внутри ступени, по замеру), Ч7 и С8 — последние, С6 (рисует ряды — на бумаге).
-   «Пока рано» (ACT.stageLater) прячет подсказку до нового успеха: S.stageLater[line] = {n, d} —
-   ступень и последний день, на котором держался признак; подсказка вернётся, когда признак
-   выполнится на более позднем дне. Поля нет в DEFAULT_STATE: появляется только после «Пока рано».
-   ============================================================= */
-
-/* Последний день, когда признак выполнен два дня подряд по кругам тренажёра t, или null */
-function twoDays(t, test) {
-  return passedTwoDays(t, test) ? roundsOf(t).at(-1).d : null;
-}
-/* Все факты зелёные (s ≥ 2) — последний день среди них; иначе null */
-function allGreen(store, keys) {
-  if (!keys.length || !keys.every(k => store[k] && store[k].s >= 2)) return null;
-  return keys.map(k => store[k].d).sort().at(-1);
-}
-const isPair = f => (f.op === "+" ? f.a + f.b === 5 || f.a + f.b === 10 : f.a === 5 || f.a === 10);
-const PAIRS = [...ADD10$1, ...SUB10].filter(isPair).map(calcKey);      // 20 фактов: пары до 5 и до 10
-const greenLetter = L => S.letters[L] && S.letters[L].s >= 2;
-
-/* Признак ступени n: {day, how} — выполнен (how — чем, для родителя), иначе null */
-const SIGNS = {
-  read: {
-    0: () => ({ day: twoDays("sounds", r => r.of >= 10 && r.ok >= 9), how: "«Первый звук» 9 из 10 два дня подряд" }),
-    1: () => {
-      const keys = [...ABC_GROUPS[0], ...ABC_GROUPS.flat().filter(L => isCons(L) && greenLetter(L)).slice(0, 1)];
-      return { day: keys.some(isCons) ? allGreen(S.letters, keys) : null, how: "гласные А У О И Ы и первая согласная узнаёт сразу — в двух разных днях" };
-    },
-    2: () => ({ day: twoDays("merge", r => r.of >= 20 && r.ok >= 20), how: "20 слогов из 20 слогом два дня подряд" }),
-    3: () => ({ day: twoDays("words3-read", r => r.of >= 10 && r.ok >= 10), how: "10 слов из 10 не по буквам два дня подряд" }),
-    5: () => ({ day: twoDays("sentences", r => r.ok >= 2), how: "в «Предложениях» 2 верных ответа из 3 два дня подряд" })
-  },
-  count: {
-    0: () => ({ day: twoDays("count", r => r.of >= 5 && r.ok >= r.of), how: "в «Посчитай» все предметы до 10 с первого раза два дня подряд" }),
-    1: () => ({ day: allGreen(S.calc, PAIRS), how: "все пары до 5 и до 10 вспоминает сразу — в двух разных днях" }),
-    2: () => ({ day: twoDays("calc10", r => r.sec != null && r.of >= 10 && r.ok >= 9 && r.sec <= 60), how: "10 примеров до 10 в уме за минуту, 9 с первого раза, два дня подряд" }),
-    3: () => ({ day: twoDays("calc20", r => r.sec != null && r.of >= 10 && r.ok >= 9), how: "10 примеров через десяток в уме, 9 с первого раза, два дня подряд" }),
-    4: () => ({ day: twoDays("hundred-mind", r => r.of >= 10 && r.ok >= 9), how: "10 примеров до 100 в уме, 9 с первого раза, два дня подряд" }),
-    5: () => {
-      const days = CHAIN_STEPS.map(s => [...new Set(roundsOf(chainKey(s, false)).filter(r => r.ok >= r.of).map(r => r.d))]);
-      return { day: days.every(d => d.length >= 2) ? days.flat().sort().at(-1) : null, how: "все цепочки вперёд — по 2, 3, 5 и 10 — без сбоев в двух разных днях" };
-    },
-    7: () => ({ day: allGreen(S.mult, MULT_FACTS), how: "все 44 клетки таблицы умножения зелёные" })
-  }
-};
-
-/* Подсказка по лестнице line: {line, n, to, day, text} или null */
-function nextHint(line) {
-  const n = stageNow(line), sign = n === null ? null : SIGNS[line][n];
-  if (!sign || n + 1 >= STAGES[line].length) return null;
-  const { day, how } = sign();
-  if (!day) return null;
-  const later = S.stageLater && S.stageLater[line];
-  if (later && later.n === n && later.d >= day) return null;           // «Пока рано» — до нового успеха
-  const cur = STAGES[line][n], to = STAGES[line][n + 1];
-  return { line, n, to: n + 1, day,
-    text: `${line === "read" ? "Чтение" : "Счёт"}: признак ${cur.code} выполнен (${how}). Можно на ${stageLabel(to)}.` };
-}
-const nextHints = () => ["read", "count"].map(nextHint).filter(Boolean);
-
-/* Подсказки HTML-блоком (главная и итог занятия); нечего подсказывать — пустая строка */
-function nextHintsHTML() {
-  return nextHints().map(h => `<div class="callout next-hint"><p>${h.text}</p><p class="hint">Решаешь ты: если сомневаешься, побудьте на этой ступени ещё.</p>
-    <div class="tool-row"><button class="btn primary" data-act="stageNext" data-line="${h.line}" data-n="${h.to}">Перейти</button><button class="btn" data-act="stageLater" data-line="${h.line}" data-n="${h.n}" data-d="${h.day}">Пока рано</button></div></div>`).join("");
-}
-
-/* «Пока рано»: не показывать, пока признак не выполнится на более позднем дне */
-function stageLater(line, n, d) {
-  S.stageLater = Object.assign({}, S.stageLater, { [line]: { n, d } });
-  save();
-}
-
-/* ---------- Итог занятия: что конкретно похвалить ---------- */
-function doneView() {
-  const lines = praiseLines(), t = todayISO();
-  return `
-  <h1 class="hand">Занятие проведено</h1>
-  <svg class="stamp" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/><path d="M34 62l18 18 36-40"/></svg>
-  <p class="sub">На этой неделе: ${sessionsThisWeek()} из 6.${dayStreak() > 1 ? ` Подряд: ${dayStreak()} ${plural(dayStreak(), "день", "дня", "дней")}.` : ""}</p>
-  ${weekStrip()}
-  <section class="part">
-    <h2 class="hand">Что сказать после занятия</h2>
-    ${lines.length ? `<ul class="praise">${lines.map(l => `<li>${l}</li>`).join("")}</ul>` : `<p>Назови одну конкретную вещь, которая сегодня получилась лучше, чем раньше.</p>`}
-    <p class="hint">Хвалим за динамику и конкретно, без сравнений с другими детьми — только с ним самим вчера.</p>
-  </section>${nextHintsHTML()}
-  ${weekdayOf(t) === 6 && !weekRow(t) ? `<button class="btn primary big" data-act="go" data-to="weekly">Сделать замер недели</button>` : ""}
-  <button class="btn big" data-act="go" data-to="home">На главную</button>`;
-}
-
-function praiseLines() {
-  const t = todayISO(), out = [];
-  const runs = schulteRuns(S.schulteSize), todayRuns = runs.filter(x => x.d === t), before = runs.filter(x => x.d < t);
-  if (todayRuns.length && before.length) {
-    const best = Math.min(...todayRuns.map(x => x.sec));
-    const prevDay = before[before.length - 1].d;
-    const prevBest = Math.min(...before.filter(x => x.d === prevDay).map(x => x.sec));
-    if (best < prevBest) out.push(`«В прошлый раз Шульте была ${prevBest} ${plural(prevBest, "секунда", "секунды", "секунд")}, сегодня ${best}».`);
-  }
-  const lm = S.ladderLog.find(x => x.d === t && x.mark === "easy");
-  if (lm) {
-    const s = lm.step === S.ladderStep ? ladderStreak() : 1;
-    out.push(`«Ступенька ${lm.step} сегодня далась легко${s > 1 ? `, уже ${s}-й раз подряд` : ""}».`);
-  }
-  for (const dir of ["fwd", "bwd"]) {
-    const m = S.spanLog.find(x => x.d === t && x.dir === dir && x.ok);
-    if (m) out.push(`«${m.len} ${plural(m.len, "цифру", "цифры", "цифр")} ${dir === "fwd" ? "повторил" : "повторил наоборот"} без единой ошибки».`);
-  }
-  return out;
 }
 
 /* ---------- «Логика» (с 1.8.0): данные без страницы и без S ----------
@@ -3330,80 +2405,171 @@ function logicToday() {
   return games[days % games.length];
 }
 
-/* ---------- Занятие по ступеням без экрана (с 1.8.0): только данные ----------
-   Это не PROGRAM: методику Мирона этот файл не трогает. Берёт их src/screens/stages-day.js.
+/* =============================================================
+   СЛОВА И ФРАЗЫ — «Слова и фразы», ступень Ч3 (docs/metodika.md)
+   Только данные и чистые функции — без страницы и без S: проверяет tests/read-data.spec.js в Node.
+   Читать можно только то, в чём все буквы выучены (src/learned.js): canRead(текст, буквы).
+   Служебные слова (и, а, у, на, в, не) — тоже: исключений нет, иначе ребёнок упрётся
+   в незнакомую букву. Поэтому фразы с «в», «не», «это» приходят позже, с этими буквами.
+   Слова проверок звуков (кот, дом, шар…) здесь можно: это чтение, а не разбор звуков.
+   Все слова знакомы ребёнку 5–7 лет; нет грубых, двусмысленных и слов с «плавающим»
+   ударением (мука — мука, замок — замок, дома — дома): их не прочитать без подсказки.
+   ============================================================= */
 
-   FINGERS — пальчиковая гимнастика в разминке: одно упражнение в день, по кругу
-   (номер занятия — rules.sessionIndex). Последние два — уже с карандашом: рука готовится к письму.
-
-   OFFSCREEN — что сделать без экрана: на каждую ступень три задания, по кругу по дням.
-   Первое в каждой тройке — то, что было единственным до 1.8.0. */
-const FINGERS = [
-  { name: "Пальчики здороваются", text: "Большой палец по очереди здоровается с каждым: с указательным, средним, безымянным, мизинцем — и обратно. Сначала одной рукой, потом другой, потом двумя сразу. Получается — с закрытыми глазами." },
-  { name: "Замок", text: "Сцепить пальцы в замок, крепко сжать и досчитать до пяти. Расцепить, встряхнуть кисти. Пять раз. Потом замок «наоборот»: сверху большой палец другой руки." },
-  { name: "Колечки", text: "Большой и указательный — в колечко. В него продеть колечко второй руки — получилась цепочка. Перебрать все пальцы по очереди: колечко с указательным, средним, безымянным, мизинцем." },
-  { name: "Пальчики шагают", text: "Указательный и средний «идут» по столу до края и обратно — не скользят, а шагают. Потом идут безымянный с мизинцем: это труднее. Потом две руки шагают навстречу друг другу." },
-  { name: "Кулак и ладошка", text: "Одна рука — в кулак, другая — ладонью на стол. Одновременно поменять. Десять смен, сначала медленно, потом быстрее. Сбился — остановились, начали снова медленно." },
-  { name: "Обведи и заштрихуй", text: "Карандаш и лист. Обвести свою ладонь, потом заштриховать каждый палец: линии в одну сторону, рядом друг с другом, не выходя за край. Карандаш держим тремя пальцами, не сжимая." }
+/* Слова для «Читаем слова» (без картинок), примерно в порядке групп букв методики */
+const WORD_LIST = [
+  // А У О И Ы · М С Л Н Р Ш Х
+  "мама", "мы", "ум", "усы", "оса", "осы", "сом", "сын", "сон", "сыр", "нос", "носы", "нора", "рама", "рис", "мир",
+  "лиса", "луна", "мыло", "муха", "мухи", "шар", "шары", "шум", "шина", "ухо", "уши", "сани", "сила", "малыш",
+  "малина", "машина", "сосна", "мох", "шалаш", "шалун", "хор", "мыши", "масло", "лимон", "ананас", "мишура", "слон",
+  "слоны", "Маша", "Миша", "Саша", "Нина", "Ира", "Рома", "Мила",
+  // К П Т
+  "кот", "коты", "кит", "киты", "кино", "окно", "кран", "крот", "куст", "лист", "мост", "торт", "суп", "сок", "рак",
+  "мак", "маки", "раки", "лук", "паук", "пума", "папа", "пол", "пух", "плот", "парк", "утка", "утки",
+  "утро", "тапки", "сумка", "кошка", "мышка", "мишка", "крошка", "лампа", "кукла", "куры", "каша", "карта", "марка",
+  "рамка", "ласты", "санки", "носки", "нитки", "ноты", "сито", "стол", "стул", "коса", "косы", "кора", "шапка",
+  "колпак", "улитка", "кактус", "рука", "руки", "рот", "туман", "матрос", "пилот", "клоун", "кукушка", "лопата",
+  "картошка", "капуста", "самокат", "ракушка", "котик", "листик", "листок", "Тима", "Паша",
+  // Й Э
+  "май", "мой", "сарай", "майка", "это", "эхо", "эти", "эскимо", "экран",
+  // Б Д Г В З Ж
+  "дом", "дым", "дуб", "дубы", "зуб", "зубы", "бусы", "банан", "барабан", "вода", "ворона", "волк", "жук", "жуки",
+  "нож", "лужа", "ужин", "жаба", "ваза", "вата", "ванна", "вилка", "гриб", "грибы", "гора", "горы", "нога", "ноги",
+  "рыба", "рыбка", "бант", "глаз", "глаза", "губы", "голова", "борода", "дорога", "город", "огород", "подарок",
+  "буква", "сова", "собака", "зонт", "зонтик", "звонок", "зима", "вагон", "ворота", "дрова", "трава", "диван",
+  "морж", "лыжи", "ложка", "кружка", "булка", "бублик", "банка", "баран", "кабан", "дождик", "робот", "лодка",
+  "облако", "сапоги", "бабушка", "кувшин", "тыква", "морковка", "помидор", "арбуз", "автобус", "иголка", "дракон",
+  "зайка", "Вова", "Дима", "Гоша", "Вика", "Лиза", "Даша",
+  // Е Ё Ю Я
+  "лес", "мёд", "ёж", "ёлка", "ёжик", "яма", "юла", "утюг", "клюв", "лёд", "небо", "река", "репа", "сено",
+  "весна", "ветер", "дети", "лето", "перо", "енот", "яблоко", "ягода", "юбка", "мел", "мех", "белка", "лейка", "ведро",
+  "ветка", "дерево", "берёза", "лев", "песок", "пенёк", "зебра", "змея", "земля", "ракета", "пакет", "самолёт",
+  "вертолёт", "котёнок", "утёнок", "слонёнок", "люстра", "люк", "Петя", "Катя", "Ваня", "Юля", "Юра", "Лена", "Света",
+  // Ь
+  "соль", "конь", "день", "пень", "тень", "коньки", "гусь", "лось", "руль", "ель", "лошадь", "мышь", "кровать",
+  "тетрадь", "медведь", "ладонь", "огонь", "пальто", "письмо", "олень", "тюлень",
+  // Ч Щ Ц Ф Ъ
+  "чай", "час", "мяч", "луч", "ключ", "щи", "щука", "щенок", "птица", "цирк", "цветок", "курица", "огурец", "шарф",
+  "фонарь", "флаг", "кофта", "фото", "подъезд", "чайник", "чашка", "очки", "ночь", "дочь", "печка", "бочка", "ручка",
+  "речка", "сачок", "качели", "чудо", "черепаха", "щётка", "ящик", "плащ", "овощи", "роща", "цыплёнок", "цапля",
+  "лицо", "кольцо", "крыльцо", "яйцо", "овца", "улица", "пуговица", "фантик", "футбол", "фрукты", "телефон", "шкаф",
+  "жираф", "ферма", "фея", "конфета", "фонарик", "фартук", "пчела", "ножницы", "варежка", "звезда", "хлеб"
 ];
 
-const OFFSCREEN = {
-  read: [
-    ["Игра «Я вижу…»: «Я вижу то, что начинается на „м-м-м“». Звук тяни, букву не называй. Слоги — хлопками: «ма-ши-на».",
-      "«Поймай звук»: ты говоришь слова, он хлопает, когда слышит „ш“: шапка, дом, мышка, кот, шуба. Потом — другой звук.",
-      "Цепочка слов: на какой звук слово кончилось, на тот следующее начинается. «Кот — тапок — кит…» По очереди."],
-    ["Букву с экрана найдите в книжке, на коробке, вылепите из пластилина. Называйте звуком: «м», не «эм».",
-      "Напишите букву пальцем на его спине или ладони — пусть угадает. Потом он пишет тебе.",
-      "Выложите букву из палочек, пуговиц или верёвочки. Сколько палочек понадобилось? На что буква похожа?"],
-    ["Сложите слог из двух карточек и протяните: «м-м-ма». Тянущиеся согласные — тянем, взрывные — одним толчком: «ка».",
-      "Одна согласная на карточке «едет в гости» к гласным, разложенным в ряд: ма, мо, му, мы, ми. Потом — другая согласная.",
-      "Ты говоришь слог — он показывает его среди четырёх карточек. Потом наоборот: он говорит, ты ищешь (иногда «не найди» нарочно)."],
-    ["Подпишите три вещи дома карточками: «кот», «сок», «дом». Пусть найдёт и прочитает.",
-      "Записка на холодильнике из одного-двух слов: «сок тут», «мама дома». Каждый день — новая.",
-      "Три карточки со словами и три картинки (или сами вещи): пусть разложит слово к вещи."],
-    ["Перечитайте строчку слоговой таблицы, где были запинки, — ещё раз, без спешки.",
-      "Напишите крупно три слова с мягким знаком и со стечением согласных: «конь», «стол», «гриб». Сначала по слогам, потом целиком.",
-      "Слово на карточке закройте, открывайте по слогу: «ма…», «…ши…», «…на». Пусть угадает до конца — и проверит."],
-    ["Короткий текст — по предложению: прочитал — расскажи своими словами, о чём оно.",
-      "Напишите ему записку с поручением: «Возьми на столе яблоко и дай папе». Прочитал — сделал.",
-      "Разрежьте предложение на слова, перемешайте — пусть соберёт и прочитает. Начните с трёх слов."],
-    ["Читайте по очереди: абзац ты, абзац он. После текста — «почему?» и «что было бы, если…».",
-      "Пусть прочитает страницу сам, про себя, и перескажет: кто, где, что случилось. Не поправляйте по ходу.",
-      "После чтения — придумайте другое название и другой конец. Чем его конец лучше?"],
-    ["Пусть выберет книгу сам. Спросите о главном: о чём это и чем кончилось.",
-      "Чтение на двоих: каждый читает свою книгу 15 минут, потом рассказывает другому самое интересное.",
-      "Пусть прочитает вслух младшему или бабушке — рецепт, правила игры, сказку. Читать для кого-то — лучшая тренировка."]
-  ],
-  count: [
-    ["Считайте всё вокруг: ложки, ступеньки, пуговицы — касаясь каждой. «Где больше?» — на двух горстках.",
-      "Накрываем на стол: каждому по тарелке и по ложке. Хватило? Сколько ещё принести?",
-      "«Принеси столько же»: ты кладёшь четыре прищепки — он приносит столько же носков. Проверить — парами."],
-    ["Пять пальцев: сколько согнул, сколько осталось? Десять камешков — в две ладони, все способы.",
-      "Игра в кулак: пять пуговиц, часть прячешь в кулаке — сколько спрятано? Потом прячет он. Потом — с десятью.",
-      "Домино или кубик: сколько точек — сразу, не пересчитывая. Сколько не хватает до пяти? До десяти?"],
-    ["Задачи на кухне: «было 5 яблок, 2 съели». Ответ — сначала в уме, потом проверить на предметах.",
-      "Пусть сам придумает тебе задачу про свои игрушки — и проверит твой ответ. Иногда «ошибайся»: пусть поймает.",
-      "Два кубика: бросили, сложили. Кто первый наберёт три раза по десять — тот выбирает игру."],
-    ["8 + 5: сначала до десяти (8 + 2), потом остаток (+ 3). Рамка-десятка — из коробки от яиц.",
-      "Сдача в «магазине»: на прилавке 13 пуговиц, «купили» 5 — сколько осталось? Сначала до десяти, потом ещё.",
-      "Карточки от 1 до 9, тянем две: сложить. Больше десяти? Скажи, сколько не хватило первой до десятки."],
-    ["Пучки по 10 палочек и резинка: 34 — это 3 пучка и 4 палочки. Обменять пучок на 10 палочек.",
-      "Найдите числа вокруг: номер дома, страница, цена. Сколько в нём десятков? Какое число на десять больше?",
-      "Рулетка или сантиметр: измерьте стол, книгу, ладонь. Что длиннее и на сколько?"],
-    ["Цепочки вслух на ходу: по 2, по 5, по 10. Сбился — с начала, без спешки.",
-      "Считаем парами: сколько ботинок у порога? Сколько пальцев у троих? Сколько колёс у четырёх машин?",
-      "Мячик по кругу: бросаем и считаем по 3 до 30. Потом обратно от 30."],
-    ["Разложите 3 ряда по 4 предмета: сколько всего? Нарисуйте ряды к примеру 2 × 5.",
-      "Найдите умножение дома: окно в 2 ряда по 3 стекла, коробка яиц 2 по 5, плитка в ванной. Сколько всего?",
-      "Клетчатый лист: обведи прямоугольник 3 на 6 клеток. Сколько клеток внутри — не считая по одной?"],
-    ["Один столбик таблицы вслух вперемешку. Что забыл — ряды точек на бумаге.",
-      "Карточки с примерами одного столбика: кто быстрее — он скажет ответ или ты перевернёшь карточку?",
-      "Пусть спрашивает таблицу он, а ты отвечаешь — и иногда нарочно не так. Поймал — балл ему."],
-    ["Разделите конфеты поровну на троих: всем по одной, по кругу. Сколько у каждого?",
-      "24 прищепки: разложи поровну на 2 кучки, на 3, на 4, на 6. На сколько кучек поровну не получается?",
-      "Задача наоборот: «у каждого по 4 печенья, нас трое — сколько было в пачке?» И обратно: 12 на троих."]
-  ]
-};
+const VOWEL = /[аеёиоуыэюя]/g;
+const syllables = w => (w.toLowerCase().match(VOWEL) || []).length;
+/* Буквы текста — заглавными, без знаков и пробелов (ударение U+0301 тоже не буква) */
+const lettersOf = text => [...text.toUpperCase().replace(/[^А-ЯЁ]/g, "")];
+/* Можно прочитать: каждая буква текста — среди выученных */
+const canRead = (text, letters) => lettersOf(text).every(L => letters.includes(L));
+
+/* Слова с картинкой (src/pictures.js) — для «Прочитай и найди»: не длиннее трёх слогов */
+const PIC_WORDS = PICTURES.map(p => p.w).filter(w => syllables(w) <= 3);
+/* Все слова для «Читаем слова»: список и слова с картинками */
+const READ_WORDS = [...new Set([...WORD_LIST, ...PIC_WORDS])];
+
+/* Отвлекающая картинка заметно другая: другое слово, другая первая и другая последняя буква
+   (кот — кит, шар — сыр, рука — муха рядом не ставим) */
+const farFrom = (a, b) => a !== b && a[0] !== b[0] && a.at(-1) !== b.at(-1);
+
+const FIND_N = 10, READ_N = 10, PHRASE_N = 6, MIN_WORDS = 4, MIN_PHRASES = 3;
+/* n из списка: каждое по разу, а если мало — по второму кругу; одно и то же два раза подряд — нет */
+function cycle(list, n) {
+  const out = [];
+  while (list.length && out.length < n) {
+    const batch = shuffle(list);
+    if (batch.length > 1 && batch[0] === out[out.length - 1]) [batch[0], batch[1]] = [batch[1], batch[0]];
+    out.push(...batch.slice(0, n - out.length));
+  }
+  return out;
+}
+
+const picWordsFor = letters => PIC_WORDS.filter(w => canRead(w, letters));
+const readWordsFor = letters => READ_WORDS.filter(w => canRead(w, letters));
+
+/* «Прочитай и найди»: слово и три картинки, его — одна. Отвлекающие — из всех картинок, далёкие
+   и от слова, и друг от друга. Мало слов (меньше 4) — круга нет: [] */
+function findRound(letters) {
+  const words = picWordsFor(letters);
+  if (words.length < MIN_WORDS) return [];
+  const all = PICTURES.map(p => p.w);
+  return cycle(words, FIND_N).map(w => {
+    const others = shuffle(all.filter(x => farFrom(x, w)));
+    const a = others[0], b = others.find(x => farFrom(x, a));
+    const pics = shuffle([w, a, b]);
+    return { w, pics, k: pics.indexOf(w) };
+  });
+}
+/* «Читаем слова»: 10 слов, сначала короткие (по числу слогов) */
+function readRound(letters) {
+  const words = readWordsFor(letters);
+  if (words.length < MIN_WORDS) return [];
+  return cycle(words, READ_N).map((w, i) => ({ w, i })).sort((x, y) => syllables(x.w) - syllables(y.w) || x.i - y.i).map(x => x.w);
+}
+
+/* ---------- Фразы ----------
+   pick — фраза и две картинки: нажать ту, о которой фраза (pic); вторая — далёкая и не упомянута во фразе.
+   yes  — вопрос «Да» или «Нет» к картинке pic: «Тут кот?» под котом — да, «Тут кит?» под котом — нет
+          (тут надо прочитать каждую букву), «Кит летит?» — нет. Ответ однозначный: что видно на картинке
+          или что знает любой пятилетний. Да и Нет — поровну */
+const PHRASES = [
+  { t: "Кот спит.", pic: "кот" }, { t: "Кит плыл.", pic: "кит" }, { t: "Шар лопнул.", pic: "шар" },
+  { t: "Суп кипит.", pic: "суп" }, { t: "Муха спит.", pic: "муха" }, { t: "Паук на нити.", pic: "паук" },
+  { t: "Наш торт.", pic: "торт" }, { t: "У мышки сыр.", pic: "сыр" }, { t: "Машина стоит.", pic: "машина" },
+  { t: "Мама мыла руки.", pic: "рука" }, { t: "Шапка мала.", pic: "шапка" }, { t: "Кактус у окна.", pic: "кактус" },
+  { t: "Мама накрыла стол.", pic: "стол" }, { t: "Улитка у куста.", pic: "улитка" }, { t: "Усы у кота.", pic: "усы" },
+  { t: "Рыба плывёт.", pic: "рыба" }, { t: "Сова не спит.", pic: "сова" }, { t: "Ракета летит.", pic: "ракета" },
+  { t: "Самолёт летит.", pic: "самолёт" }, { t: "Жук ползёт.", pic: "жук" }, { t: "Ёж спит.", pic: "ёж" },
+  { t: "Банан жёлтый.", pic: "банан" }, { t: "Звезда горит.", pic: "звезда" }, { t: "Дом большой.", pic: "дом" },
+  { t: "Лодка плывёт.", pic: "лодка" }, { t: "Гриб растёт.", pic: "гриб" }, { t: "Пчела летит.", pic: "пчела" },
+  { t: "Чайник кипит.", pic: "чайник" }, { t: "Зайка прыгает.", pic: "зайка" }, { t: "Енот моет лапы.", pic: "енот" },
+  { t: "Робот шагает.", pic: "робот" }, { t: "Тыква большая.", pic: "тыква" }, { t: "Облако плывёт.", pic: "облако" },
+  { t: "Конфета сладкая.", pic: "конфета" }, { t: "Хлеб тёплый.", pic: "хлеб" }, { t: "Жираф высокий.", pic: "жираф" },
+  { t: "Дракон добрый.", pic: "дракон" }, { t: "Юла кружится.", pic: "юла" }, { t: "Щётка для зубов.", pic: "щётка" },
+  { t: "Цыплёнок пищит.", pic: "цыплёнок" }, { t: "Фонарик светит.", pic: "фонарик" }, { t: "Ложка в супе.", pic: "ложка" },
+  { t: "Яблоко красное.", pic: "яблоко" }, { t: "Иголка острая.", pic: "иголка" }, { t: "Варежка тёплая.", pic: "варежка" },
+  { t: "Арбуз сладкий.", pic: "арбуз" }, { t: "Нож острый.", pic: "нож" },
+  { t: "Тут кот?", pic: "кот", yes: true }, { t: "Тут кит?", pic: "кот", yes: false },
+  { t: "Тут шар?", pic: "шар", yes: true }, { t: "Тут сыр?", pic: "шар", yes: false },
+  { t: "Тут муха?", pic: "муха", yes: true }, { t: "Тут паук?", pic: "муха", yes: false },
+  { t: "Тут суп?", pic: "суп", yes: true }, { t: "Тут торт?", pic: "суп", yes: false },
+  { t: "Тут рука?", pic: "рука", yes: true }, { t: "Тут шапка?", pic: "стол", yes: false },
+  { t: "Тут кактус?", pic: "кактус", yes: true }, { t: "Тут машина?", pic: "улитка", yes: false },
+  { t: "У кота усы?", pic: "кот", yes: true }, { t: "Сыр кипит?", pic: "сыр", yes: false },
+  { t: "Это кот?", pic: "кот", yes: true }, { t: "Это шар?", pic: "сыр", yes: false },
+  { t: "Сова летает?", pic: "сова", yes: true }, { t: "Кит летит?", pic: "кит", yes: false },
+  { t: "Самолёт летает?", pic: "самолёт", yes: true }, { t: "Рыба летает?", pic: "рыба", yes: false },
+  { t: "Пчела летает?", pic: "пчела", yes: true }, { t: "Улитка летает?", pic: "улитка", yes: false },
+  { t: "Шар красный?", pic: "шар", yes: true }, { t: "Кот лает?", pic: "кот", yes: false },
+  { t: "Яблоко красное?", pic: "яблоко", yes: true }, { t: "Банан синий?", pic: "банан", yes: false },
+  { t: "Ёж колючий?", pic: "ёж", yes: true }, { t: "Жираф маленький?", pic: "жираф", yes: false },
+  { t: "Торт сладкий?", pic: "торт", yes: true }, { t: "Сыр сладкий?", pic: "сыр", yes: false },
+  { t: "Рыба плавает?", pic: "рыба", yes: true }, { t: "Дом летает?", pic: "дом", yes: false },
+  { t: "У жирафа длинная шея?", pic: "жираф", yes: true }, { t: "У рыбы есть ноги?", pic: "рыба", yes: false },
+  { t: "Тыква оранжевая?", pic: "тыква", yes: true }, { t: "Робот живой?", pic: "робот", yes: false }
+];
+const isYes = p => typeof p.yes === "boolean";
+/* Упомянута ли картинка во фразе: по началу слова («кота» — это кот, «зубов» — зуб, «супе» — суп) */
+const mentions = (t, w) => (t.toLowerCase().match(/[а-яё]+/g) || []).some(x => x.startsWith(w.slice(0, Math.min(3, w.length))));
+const phrasesFor = letters => PHRASES.filter(p => canRead(p.t, letters));
+
+/* Круг фраз — 6: поровну «про какую картинку» и «да или нет», по очереди; мало (меньше 3) — [] */
+function phraseRound(letters) {
+  const list = phrasesFor(letters);
+  if (list.length < MIN_PHRASES) return [];
+  const yes = shuffle(list.filter(isYes)), pick = shuffle(list.filter(p => !isYes(p)));
+  const half = Math.ceil(PHRASE_N / 2);
+  const ny = Math.min(yes.length, Math.max(half, PHRASE_N - pick.length)), np = Math.min(pick.length, PHRASE_N - ny);
+  const a = pick.slice(0, np), b = yes.slice(0, ny), out = [];
+  for (let i = 0; out.length < np + ny; i++) { if (a[i]) out.push(a[i]); if (b[i]) out.push(b[i]); }
+  const all = PICTURES.map(p => p.w);
+  return out.map(p => {
+    if (isYes(p)) return { t: p.t, type: "yes", pic: p.pic, yes: p.yes };
+    const alt = shuffle(all.filter(x => farFrom(x, p.pic) && !mentions(p.t, x)))[0];
+    const pics = shuffle([p.pic, alt]);
+    return { t: p.t, type: "pick", pics, k: pics.indexOf(p.pic) };
+  });
+}
 
 /* =============================================================
    ЗАНЯТИЕ ДНЯ ПО СТУПЕНЯМ — для любого ребёнка (docs/metodika.md)
@@ -3538,6 +2704,1025 @@ function planRound(from) {
 /* Ступень строки «Чтение · Ч2 «Слияние»» — или null */
 const stageAt = line => { const n = stageNow(line); return n === null ? null : STAGES[line][n]; };
 
+/* Состояние экранов: что открыто сейчас и что на них набрано.
+   Это не данные ребёнка — те лежат в S и сохраняются, — а то, что живёт,
+   пока открыта страница. Всё в одном объекте, потому что эти значения
+   меняют разные модули, а переменную из чужого модуля переприсвоить нельзя:
+   ui.screen = "home" можно, а screen = "home" в чужом модуле — ошибка. */
+const ui = {
+  screen: "home",
+  session: null,          // {idx: номер блока, fiveType}
+  weeklyDraft: null,      // черновик замера недели
+  weeklyReplace: false,   // на этой неделе замер уже есть: следующее нажатие «Сохранить» его заменит
+  probeAns: [],           // ответы проверки звуков: true — верно, false — ошибка
+  probeOpen: false,       // открыта повторная проверка звуков
+  paper: null,            // «Внести проверку с бумаги»: {set, d, wrong: [номера]}
+  spanSeq: { fwd: null, bwd: null },
+  muha: null, rev: null, dictFig: null,
+  anagram: { i: 0, shown: false, order: null, word: null },
+  copyBox: null, resetArmed: false, dropArmed: false, fresh: false, quickSpan: null,
+  miniTarget: null,       // id кнопки маленького таймера
+  // детские экраны
+  sch: null, syl: null, txt: null, fly: null, pairsG: null, chainG: null, out: null,
+  hid: null,              // «Сколько в кулаке?»: {n, order: сколько спрятано по очереди, i, open}
+  dots: null,             // «Сколько точек?»: {d: [точки слева, справа], phase, timer}
+  mult: null,             // таблица умножения: {screen: home | look | column | train | end, n, …}
+  cnt: null,              // «Посчитай» (С0): {mode: count | more, turns, i, …} — src/overlays/count.js
+  calc: null,             // «Примеры до 10» и «Через десяток»: {k: 10 | 20, screen: home | frame | mind | end, …}
+  tsk: null,              // «Сколько стало?»: {list: номера задач круга, i, …} — src/overlays/tasks.js
+  hund: null,             // «До 100»: {screen: home | tens | pic | mind | end, items, i, …} — src/overlays/hundred.js
+  div: null,              // «Деление»: {screen: home | share | train | end, …} — src/overlays/division.js
+  snd: null,              // «Звуки»: {mode: first | last | word, moves, i, ok, …} (src/overlays/sounds.js)
+  abc: null,              // «Буквы»: {screen: home | new | find | end, …} (src/overlays/letters.js)
+  mrg: null,              // «Слоги из букв»: {mode: merge | find, letters, moves, i, ok, …} (src/overlays/merge.js)
+  wd3: null,              // «Слова и фразы»: {mode: find | read | phrases, letters, moves, i, ok, …} (src/overlays/words3.js)
+  snt: null,              // «Предложения»: {k: номер текста, screen: text | q | end, q, ok, …} (src/overlays/sentences.js)
+  lg: null,               // «Логика»: {screen: home | play | end, game, level, turns или sud, i, firstOk, …} (src/overlays/logic.js)
+  chk: null,              // входная проверка: {phase: run | done, line, done: {read, count}, letters, sel, …} (src/overlays/entry-check.js)
+  won: null,              // наклейка, полученная на открытом детском экране: {d, id, from}
+  album: null,            // открыт альбом «Мои наклейки»: {back: с какого детского экрана пришли или null}
+  talk: 0                 // счётчик слов Галочки: какую фразу из списка сказать (без Math.random)
+};
+
+/* =============================================================
+   ЧТО СДЕЛАЛИ В ЗАНЯТИИ (с 1.8.2): отметка у каждого упражнения и тренажёра блока
+   Блок целиком отмечается, как раньше («Блок готов, дальше», по ступеням — ещё и сам после круга).
+   Здесь — то, что внутри блока: два упражнения для тела, ручка, Шульте, слоговая таблица, текст…
+
+   Где хранится: в записи дня S.sessions[] — необязательное поле ticks: ["ex:Ритмы", "schulte", "syl-t2"].
+   · «ex:Название» — упражнение отметил родитель кнопкой «Сделали» (названия из PROGRAM и FINGERS);
+   · «schulte», «syl-t2», «text», «fly», «out»… — круг тренажёра закончен (как from у наклеек,
+     src/rewards.js): ставится само через overlays/kids.played;
+   · «syl», «text», «words» — слоговая таблица, текст и «Мои слова», отмеченные кнопкой;
+   · «off:read», «off:count» — «Без экрана» в занятии по ступеням.
+   Отметки пишутся только в день, когда занятие уже начато (запись дня есть — её создаёт startSession):
+   тренажёр с карточки без занятия новую запись не заводит, иначе rules.sessionIndex посчитал бы
+   этот день днём занятия. Поля нет, пока ничего не отмечали: старые записи и копии не меняются.
+   Часть отметок берётся из того, что приложение и так пишет: ступень лестницы («Как пошло сегодня» —
+   S.ladderLog), цифровые ряды (оба ряда в S.spanLog), проверка звуков (S.probes за сегодня).
+   ============================================================= */
+
+const ex$1 = e => `ex:${e.name}`;
+
+/* Записи сегодняшнего дня; занятие не начато — пусто */
+const ticksToday = () => { const rec = todayRecord(); return rec && Array.isArray(rec.ticks) ? rec.ticks : []; };
+const ticked = id => ticksToday().includes(id);
+
+/* Отметить (on = true) или снять отметку. Записи дня нет — ничего не делаем */
+function setTick(id, on) {
+  const rec = todayRecord();
+  if (!rec || !id) return false;
+  const list = Array.isArray(rec.ticks) ? rec.ticks : [];
+  const has = list.includes(id);
+  if (on && !has) rec.ticks = [...list, id];
+  else if (!on && has) rec.ticks = list.filter(x => x !== id);
+  else return false;
+  if (!rec.ticks.length) delete rec.ticks;
+  save();
+  return true;
+}
+/* Круг тренажёра закончен (from — как у наклеек) */
+const tickPlayed = from => setTick(from, true);
+
+/* ---------- Что сегодня в блоках. Тот же выбор, что на экранах блоков ---------- */
+/* Тело: каждый день новая пара упражнений — в обеих программах */
+const bodyPair = () => [[0, 1], [2, 3], [4, 5]][sessionIndex() % 3];
+/* Пятиминутка «Звуки»: пары игр по кругу; ошибки на «убери звук» — она каждый день, вторая по кругу */
+function phonemePicks() {
+  const games = PROGRAM.phonemes.games;
+  if (!S.probe) return [games[[0, 2, 4][sessionIndex() % 3]]];         // в день первой проверки — одна игра
+  if (outFocus()) {
+    const out = games.find(g => g.id === "out"), rest = games.filter(g => g !== out);
+    return [out, rest[sessionIndex() % rest.length]];
+  }
+  const [a, b] = [[0, 1], [2, 3], [4, 5]][sessionIndex() % 3];
+  return [games[a], games[b]];
+}
+/* Пятиминутка «Память и внимание»: ряды всегда и одна игра по кругу */
+function memoryPicks() {
+  const g = PROGRAM.memory.games, byId = id => g.find(x => x.id === id);
+  const rotating = ["dict", "fly", "corr", "rev", "ban"].map(byId);
+  return [byId("span"), rotating[sessionIndex() % rotating.length]];
+}
+
+/* Задание блока: name — как в списке, ids — любая из этих отметок значит «сделали»,
+   need — сколько разных отметок нужно (тело: два упражнения), check — отметка из других данных */
+const task = (name, ids, more = {}) => ({ name, ids, need: 1, ...more });
+const gameTask = g => task(g.name, [ex$1(g), ...(g.id === "out" ? ["out"] : []), ...(g.id === "fly" ? ["fly"] : [])]);
+const spanTask = () => {
+  const g = PROGRAM.memory.games.find(x => x.id === "span");
+  return task(g.name, [ex$1(g)], { check: () => ["fwd", "bwd"].every(dir => S.spanLog.some(x => x.d === todayISO() && x.dir === dir)) });
+};
+function phonemeTasks() {
+  const t = todayISO(), probeToday = S.probes.some(p => p.d === t);
+  const probe = !S.probe || probeDue() || probeToday
+    ? [task(S.probes.length > (probeToday ? 1 : 0) ? "Повторная проверка звуков" : "Первая проверка звуков", [], { check: () => probeToday })] : [];
+  return [...probe, ...phonemePicks().map(gameTask)];
+}
+
+/* Пятиминутка программы: какая сегодня — из занятия (в воскресенье её выбирают), иначе по дню недели */
+function fiveNow() {
+  if (ui.session && ui.session.plan !== "stages" && ui.session.fiveType) return ui.session.fiveType;
+  const type = fiveType(todayISO());
+  return type === "rest" ? null : type;
+}
+
+function programTasks(id) {
+  if (id === "warmup") {
+    return [
+      task("Тело: два упражнения", PROGRAM.body.map(ex$1), { need: 2 }),                 // замену из списка — тоже в счёт
+      task(PROGRAM.eyes.pen.name, [ex$1(PROGRAM.eyes.pen)]),
+      task(PROGRAM.eyes.schulte.name, ["schulte", ex$1(PROGRAM.eyes.schulte)])
+    ];
+  }
+  if (id === "reading") {
+    return [
+      ...(stumbleTop(8).length ? [task("Твои слова", ["words"])] : []),
+      task("Слоговая таблица", ["syl", ...Object.keys(PROGRAM.syllables).map(k => `syl-${k}`)]),
+      task("Текст", ["text"])
+    ];
+  }
+  if (id === "number") {
+    const st = PROGRAM.ladder.steps[S.ladderStep];
+    return [task(`Лестница: ступень ${st.n}`, [], { check: () => S.ladderLog.some(x => x.d === todayISO()) })];   // отмечено «Как пошло сегодня»
+  }
+  const type = fiveNow();
+  if (type === "phonemes") return phonemeTasks();
+  if (type === "memory") return memoryPicks().map(g => (g.id === "span" ? spanTask() : gameTask(g)));
+  if (type === "daily") return [...phonemeTasks(), spanTask()];
+  return [];                                                                          // пятиминутку ещё не выбрали
+}
+
+function stagesTasks(id) {
+  if (id === "warmup") {
+    const [a, b] = bodyPair();
+    return [PROGRAM.body[a], PROGRAM.body[b], FINGERS[sessionIndex() % FINGERS.length], PROGRAM.eyes.pen].map(e => task(e.name, [ex$1(e)]));
+  }
+  if (id === "focus") {
+    const name = { schulte: "Шульте", logic: "Логика", fly: "Муха" }[focusToday()];
+    return [task(`На экране: ${name}`, ["schulte", "logic", "fly"])];
+  }
+  const b = STAGE_BLOCKS.find(x => x.id === id);
+  if (!b || !stageAt(b.line)) return [];                                             // ступень ещё не выбрана
+  const list = lineTrainers(b.line);
+  return [
+    task(`На экране: ${TRAINERS[list[0]].name}`, list.flatMap(k => TRAINERS[k].from)), // любой тренажёр ступени
+    task("Без экрана", [`off:${b.line}`])
+  ];
+}
+
+/* Задания блока с отметкой: [{name, done, n, need}] */
+function blockTasks(id, plan) {
+  const list = (plan === "stages" ? stagesTasks : programTasks)(id), have = ticksToday();
+  return list.map(x => {
+    const n = x.ids.filter(k => have.includes(k)).length;
+    return { name: x.name, need: x.need, n: Math.min(n, x.need), done: n >= x.need || (!!x.check && x.check()) };
+  });
+}
+/* Сколько сделано в блоке: {done, of} */
+function blockCount(id, plan) {
+  const list = blockTasks(id, plan);
+  return { done: list.filter(x => x.done).length, of: list.length };
+}
+
+/* Картинки: всё, что рисуется линией, как ручкой (SVG) */
+
+const CHECK = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 13.5l5 4.5L20 6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/* ---------- Иконки: рисуем линией, как ручкой ---------- */
+const ICONS = {
+  fly: `<rect x="4" y="4" width="28" height="28" rx="2"/><path d="M13.3 4v28M22.6 4v28M4 13.3h28M4 22.6h28" class="thin"/><circle class="fill" cx="27" cy="27" r="3.4"/><path d="M9 26v-7h7"/>`,
+  grid: `<rect x="4" y="4" width="28" height="28" rx="2"/><path d="M13.3 4v28M22.6 4v28M4 13.3h28M4 22.6h28" class="thin"/><text x="6" y="12.5">1</text><text x="24" y="21">2</text><text x="15" y="30">3</text>`,
+  syl: `<path class="mk" d="M8 11.5h9"/><rect x="4" y="5" width="28" height="26" rx="2"/><path d="M4 18h28M18 5v26" class="thin"/><text x="6.5" y="15">МА</text><text x="20" y="28">СО</text>`,
+  text: `<path d="M5 9h26M5 16h26M5 23h20M5 30h14"/>`,
+  digits: `<text x="3.5" y="23" style="font-size:15px">3 8 5</text>`,
+  dict: `<rect x="4" y="4" width="28" height="28" rx="2" class="thin"/><path d="M4 13.3h28M4 22.6h28M13.3 4v28M22.6 4v28" class="thin"/><polyline points="8,27 8,17 17,17 17,8 27,8"/><circle class="fill" cx="8" cy="27" r="2.6"/>`,
+  pairs: `<circle cx="9" cy="12" r="4"/><circle cx="20" cy="12" r="4"/><path d="M13.5 12h2"/><circle cx="9" cy="25" r="4"/><circle cx="20" cy="25" r="4"/><path d="M13.5 25h2"/><circle cx="30" cy="18" r="4" stroke-dasharray="3 3"/>`,
+  chain: `<text x="2" y="15" style="font-size:11px">7 9</text><text x="2" y="31" style="font-size:11px">11 ?</text><path d="M26 9c5 2 5 7 0 9M26 23c5 2 5 7 0 9" class="thin"/>`,
+  out: `<circle cx="7" cy="18" r="4.6" stroke-dasharray="2.6 2.6"/><circle cx="18" cy="18" r="4.6"/><circle cx="29" cy="18" r="4.6"/>`,
+  sounds: `<circle class="fill" cx="8" cy="18" r="3.4"/><path d="M15 12.5a7.5 7.5 0 0 1 0 11M20.5 8.5a13 13 0 0 1 0 19M26 4.5a18.5 18.5 0 0 1 0 27"/>`,
+  letters: `<rect x="3" y="5" width="30" height="26" rx="3"/><text x="6.5" y="25" style="font-size:16px">Аа</text>`,
+  ana: `<rect x="3" y="11" width="9" height="13" rx="2"/><rect x="14" y="11" width="9" height="13" rx="2"/><rect x="25" y="11" width="8" height="13" rx="2"/><text x="5" y="21">К</text><text x="16" y="21">О</text><text x="27" y="21">Т</text>`,
+  dots: `<rect x="3" y="9" width="30" height="18" rx="3"/><path d="M18 9v18" class="thin"/><circle class="fill" cx="8" cy="14" r="1.9"/><circle class="fill" cx="13" cy="22" r="1.9"/><circle class="fill" cx="23" cy="14" r="1.9"/><circle class="fill" cx="28" cy="14" r="1.9"/><circle class="fill" cx="23" cy="22" r="1.9"/><circle class="fill" cx="28" cy="22" r="1.9"/>`,
+  mult: `<rect x="3" y="5" width="30" height="26" rx="3"/><text x="6" y="22.5" style="font-size:12px">3×4</text>`,
+  fist: `<circle cx="7" cy="27" r="3.6"/><circle cx="15.5" cy="27" r="3.6"/><rect x="17" y="5" width="16" height="17" rx="5"/><path d="M21.5 5.5v7M25.5 5v7.5M29.5 5.5v7" class="thin"/><path d="M17 15.5h9a2.5 2.5 0 0 1 0 5h-6"/>`,
+  // с 1.7.0: «Посчитай», «Примеры до 10» (рамка-десятка), «Через десяток» (две рамки), «Сколько стало?»
+  count: `<circle cx="9.5" cy="10.5" r="5.6"/><text x="6.7" y="14.2" style="font-size:10px">1</text><circle cx="25.5" cy="8.5" r="5.6"/><text x="22.7" y="12.2" style="font-size:10px">2</text><circle cx="12" cy="26" r="5.6"/><circle cx="27.5" cy="25.5" r="5.6"/>`,
+  frame: `<rect x="2.5" y="10" width="31" height="16" rx="2"/><path class="thin" d="M8.7 10v16M14.9 10v16M21.1 10v16M27.3 10v16M2.5 18h31"/><circle class="fill" cx="5.6" cy="14" r="2.2"/><circle class="fill" cx="11.8" cy="14" r="2.2"/><circle class="fill" cx="18" cy="14" r="2.2"/><circle cx="24.2" cy="14" r="1.9"/><circle cx="30.4" cy="14" r="1.9"/><circle cx="5.6" cy="22" r="1.9"/>`,
+  frame2: `<rect x="2.5" y="3" width="31" height="12" rx="2"/><path class="thin" d="M8.7 3v12M14.9 3v12M21.1 3v12M27.3 3v12M2.5 9h31"/><rect x="2.5" y="21" width="31" height="12" rx="2"/><path class="thin" d="M8.7 21v12M14.9 21v12M21.1 21v12M27.3 21v12M2.5 27h31"/>${
+    [5.6, 11.8, 18, 24.2, 30.4].map(x => `<circle class="fill" cx="${x}" cy="6" r="1.8"/>`).join("")}${[5.6, 11.8, 18].map(x => `<circle class="fill" cx="${x}" cy="12" r="1.8"/>`).join("")}<circle cx="24.2" cy="12" r="1.6"/><circle cx="30.4" cy="12" r="1.6"/>${[5.6, 11.8, 18].map(x => `<circle cx="${x}" cy="24" r="1.6"/>`).join("")}`,
+  story: `<path d="M4 8h22M4 14h26M4 20h15"/><text x="21" y="33" style="font-size:16px">?</text>`,
+  // чтение дальше букв: «Слоги из букв» — слог с дужкой, «Слова и фразы» — слово и картинка, «Предложения» — строки и вопрос
+  merge: `<text x="4.5" y="21" style="font-size:15px">МА</text><path d="M7 26.5q11 6 22 0"/>`,
+  words3: `<text x="3" y="14" style="font-size:11px">кот</text><path class="thin" d="M4 21h12M4 27h9"/><rect x="19" y="17" width="14" height="14" rx="3"/><circle class="fill" cx="26" cy="24" r="2.4"/>`,
+  sentences: `<path d="M4 7h28M4 13h28M4 19h17"/><circle cx="27.5" cy="27" r="6"/><text x="25" y="30.6" style="font-size:9.5px">?</text>`,
+  // с 1.7.0: «До 100» — два пучка по десять палочек и три палочки; «Деление» — «12 : 3» и тарелки
+  sticks: `${[3.5, 13.5].map(x => `<path d="M${x} 5v26M${x + 2} 5v26M${x + 4} 5v26M${x + 6} 5v26"/><path d="M${x - 1.5} 18h9" style="stroke:var(--margin);stroke-width:3"/>`).join("")}<path d="M25 5v26M29 5v26M33 5v26"/>`,
+  logic: `<circle cx="9" cy="9" r="5.5"/><circle cx="27" cy="9" r="5.5"/><circle cx="9" cy="27" r="5.5"/><path d="M21.5 21.5h11v11h-11z" style="stroke:var(--margin)"/>`,
+  div: `<text x="2" y="15" style="font-size:12px">12 : 3</text>${
+    [7, 18, 29].map(x => `<rect x="${x - 5.5}" y="25" width="11" height="6" rx="3"/><circle class="fill" cx="${x}" cy="23" r="1.7"/>`).join("")}`,
+  sticker: `<path d="M9 5h18a4 4 0 0 1 4 4v12L21 31H9a4 4 0 0 1-4-4V9a4 4 0 0 1 4-4z"/><path d="M31 21h-6a4 4 0 0 0-4 4v6"/><path class="fill" d="M16.5 9.5l1.9 3.9 4.3.6-3.1 3 .7 4.3-3.8-2-3.8 2 .7-4.3-3.1-3 4.3-.6z"/>`
+};
+const icon = n => `<svg class="ic" viewBox="0 0 36 36" aria-hidden="true">${ICONS[n]}</svg>`;
+
+const TICK = `<svg class="tick" viewBox="0 0 100 100" aria-hidden="true"><path d="M18 54l22 22 44-52"/></svg>`;
+const CHECK_SM = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 13l5 5L20 6" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+/* ---------- Лестница, нарисованная по клеткам ---------- */
+function staircase(current) {
+  const u = 22, W = 2 * u, n = PROGRAM.ladder.steps.length;
+  const width = n * W + u, height = (n + 1) * u + 8;
+  let out = "";
+  for (let i = 0; i < n; i++) {
+    const x = u / 2 + i * W, yBase = height - u / 2 - i * u, yTop = yBase - u;
+    const cls = i < current ? "passed" : i === current ? "current" : "ahead";
+    out += `<path class="${cls}" d="M${x} ${yBase}V${yTop}H${x + W}"/>`;
+    out += `<text class="${cls}" x="${x + W / 2}" y="${yTop + 16}">${i}</text>`;
+    if (i === current) out += `<circle cx="${x + W / 2}" cy="${yTop}" r="5.5"/>`;
+  }
+  return `<svg class="stairs" viewBox="0 0 ${width} ${height}" role="img" aria-label="Лестница по числу: ступень ${current} из ${n - 1}">${out}</svg>`;
+}
+
+function figureSVG(moves, k) {                 // образец фигуры для графического диктанта
+  const pts = [[0, 0]]; let x = 0, y = 0;
+  for (const [dir, n] of moves) {
+    if (dir === "up") y -= n;
+    if (dir === "down") y += n;
+    if (dir === "left") x -= n;
+    if (dir === "right") x += n;
+    pts.push([x, y]);
+  }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), u = 18;
+  const minX = Math.min(...xs), minY = Math.min(...ys);
+  const w = (Math.max(...xs) - minX + 2) * u, h = (Math.max(...ys) - minY + 2) * u;
+  const P = pts.map(([px, py]) => [(px - minX + 1) * u, (py - minY + 1) * u]);
+  return `<svg class="fig" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Образец фигуры">
+    <defs><pattern id="gp${k}" width="${u}" height="${u}" patternUnits="userSpaceOnUse"><path d="M${u} 0H0V${u}" fill="none" stroke="#DCE5F2"/></pattern></defs>
+    <rect width="${w}" height="${h}" fill="url(#gp${k})"/>
+    <polyline points="${P.map(p => p.join(",")).join(" ")}" fill="none" stroke="#2340B8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${P[0][0]}" cy="${P[0][1]}" r="4" fill="#E7686D"/>
+  </svg>`;
+}
+
+function mini3([r, c]) {
+  let h = "";
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) h += `<span class="${i === r && j === c ? "fly" : ""}"></span>`;
+  return `<div class="mini3" role="img" aria-label="Муха: ряд ${r + 1}, столбец ${c + 1}">${h}</div>`;
+}
+
+const ARROW_ROT = { "вверх": 0, "вверх-вправо": 45, "вправо": 90, "вниз-вправо": 135, "вниз": 180, "вниз-влево": 225, "влево": 270, "вверх-влево": 315 };
+function arrowSVG(dir, n = 1) {
+  return `<svg class="arrow" viewBox="0 0 100 100" role="img" aria-label="${dir}${n > 1 ? ", " + n : ""}">
+    <g transform="rotate(${ARROW_ROT[dir]} 50 50)"><path d="M50 88V16M50 16 22 46M50 16l28 30"/></g></svg>
+    ${n > 1 ? `<p class="big-hand" style="margin:0">${n} ${plural(n, "клетка", "клетки", "клеток")}</p>` : ""}`;
+}
+
+const FLY_ART = `<svg class="flyart" viewBox="0 0 100 100" role="img" aria-label="муха">
+  <defs><linearGradient id="flyBody" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5A6D8C"/><stop offset="1" stop-color="#1B2740"/></linearGradient></defs>
+  <path class="leg" d="M38 66 26 86M50 72 49 92M62 66 74 86M36 52 16 56M64 52 84 56"/>
+  <ellipse class="wing wl" cx="30" cy="36" rx="15" ry="26"/>
+  <ellipse class="wing wr" cx="70" cy="36" rx="15" ry="26"/>
+  <ellipse class="body" cx="50" cy="60" rx="20" ry="26"/>
+  <path class="stripe" d="M32 54h36M34 66h32M39 77h22"/>
+  <circle class="head" cx="50" cy="29" r="16"/>
+  <circle class="eye" cx="41" cy="26" r="7.5"/><circle class="eye" cx="59" cy="26" r="7.5"/>
+  <circle class="glint" cx="38.5" cy="23" r="2.4"/><circle class="glint" cx="56.5" cy="23" r="2.4"/>
+  <path class="leg" d="M44 16 39 6M56 16 61 6"/>
+</svg>`;
+
+/* Сжатый кулак для «Сколько в кулаке?»: пальцы сверху, большой палец поперёк */
+const FIST = `<svg class="fistart" viewBox="0 0 120 120" aria-hidden="true">
+  <path class="hand" d="M18 58C14 40 22 30 34 30C40 30 44 32 46 35C50 29 58 28 63 31C67 28 76 28 80 32C86 29 98 31 100 42C104 56 104 72 96 84C90 94 76 98 60 98C40 98 24 92 18 80C15 72 16 64 18 58Z"/>
+  <path class="line" d="M46 35C46 44 46 52 45 58M63 31C63 42 63 50 62 58M80 32C81 42 81 50 80 58"/>
+  <path class="hand" d="M18 66C34 60 58 60 70 66C76 70 74 78 66 79C52 80 34 80 20 78"/>
+</svg>`;
+
+/* =============================================================
+   4. ТАЙМЕРЫ
+   Считаем от реального времени (Date.now), а не по тикам —
+   так таймер не «уплывает», даже если телефон притормозил.
+   ============================================================= */
+class Countdown {
+  constructor(paint, onDone) { this.paint = paint; this.onDone = onDone; this.total = 0; this.left = 0; this.id = null; }
+  get running() { return this.id !== null; }
+  set(sec) { this.stop(); this.total = sec; this.left = sec; this.paint(this); }
+  start() {
+    if (this.running || this.left <= 0) return;
+    const t0 = Date.now(), from = this.left;
+    this.id = setInterval(() => {
+      const left = Math.max(0, from - Math.floor((Date.now() - t0) / 1000));
+      if (left !== this.left) { this.left = left; this.paint(this); }
+      if (left === 0) { this.stop(); if (this.onDone) this.onDone(); }
+    }, 200);
+    this.paint(this);
+  }
+  stop() { if (this.id !== null) { clearInterval(this.id); this.id = null; } this.paint(this); }
+  toggle() { if (this.running) this.stop(); else this.start(); }
+}
+const ICON_PLAY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z" fill="currentColor"/></svg>';
+
+const blockTimer = new Countdown(c => {
+  const el = $("#timer"); if (!el) return;
+  el.innerHTML = (c.running ? ICON_PAUSE : c.left > 0 ? ICON_PLAY : "") + `<span>${fmt(c.left)}</span>`;
+  el.classList.toggle("running", c.running);
+  el.classList.toggle("up", c.left === 0);
+  el.setAttribute("aria-label", c.running ? `Пауза. Осталось ${fmt(c.left)}` : c.left === 0 ? "Время вышло. Нажми, чтобы начать заново" : `Запустить таймер блока, ${fmt(c.left)}`);
+}, () => { vibrate([250, 120, 250]); toast("Время блока вышло. Не растягиваем — дальше."); });
+
+const miniTimer = new Countdown(c => {
+  const el = ui.miniTarget && document.getElementById(ui.miniTarget); if (!el) return;
+  el.textContent = c.running ? `Идёт: ${fmt(c.left)}` : c.left === 0 ? "Время вышло" : el.dataset.label;
+}, () => { vibrate([200, 100, 200]); toast("Время упражнения вышло"); });
+
+/* Часы детского экрана (слоги — 2 минуты). ovClock.after — что сделать, когда время вышло:
+   его ставит детский экран (слоги: праздник и наклейка), closeOverlay снимает */
+const ovClock = new Countdown(c => {
+  const el = $("#ov-clock"); if (el) el.textContent = c.left === 0 ? "2 минуты прошли" : fmt(c.left);
+}, () => { vibrate(200); if (ovClock.after) ovClock.after(); });
+ovClock.after = null;
+
+/* Общие детали экранов: верхняя строка, упражнение с «Не пошло», маленький таймер, полоска недели, карточка тренажёра */
+
+const topbar = right => `<div class="topbar"><button class="btn ghost" data-act="go" data-to="home">Главная</button><span class="of">${right}</span><span></span></div>`;
+
+/* ---------- Полоска недели и серия дней ---------- */
+function weekStrip() {
+  const ws = weekStart(todayISO()), t = todayISO(), names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+  return `<div class="week">${names.map((nm, i) => {
+    const d = addDays(ws, i);
+    return `<div>${nm}<div class="box ${fullDay(d) ? "on" : ""} ${d === t ? "today" : ""}" title="${humanDate(d)}">${fullDay(d) ? CHECK_SM : ""}</div></div>`;
+  }).join("")}</div>`;
+}
+
+/* Упражнение: название, текст, свои кнопки (extra), внизу «Сделали» и «Не пошло».
+   also — какие ещё отметки дня значат «сделали» (круг тренажёра: «schulte», «fly», «out»),
+   auto — сделано по другим данным (оба цифровых ряда отмечены). См. src/day-tasks.js */
+function exItem(ex, extra = "", also = [], auto = false) {
+  const what = `${ex.name}: не пошло`;
+  const count = S.notes.filter(n => n.what === what).length;
+  const id = `ex:${ex.name}`, on = auto || [id, ...also].some(ticked);
+  return `<article class="ex${on ? " done" : ""}">
+    <h3>${on ? `<span class="ex-ok" aria-hidden="true">${CHECK_SM}</span>` : ""}${ex.name}</h3>
+    <p>${ex.text}</p>
+    ${extra}
+    <div class="ex-foot">${tickBtn(id, also, auto)}<button class="note-btn" data-act="notGoing" data-what="${esc(what)}">Не пошло${count ? ` (отмечено: ${count})` : ""}</button></div>
+  </article>`;
+}
+
+/* Кнопка «Сделали» (ACT.tick): нажата — отметка дня есть; нажал ещё раз — снята.
+   also — отметки тренажёра, которые тоже значат «сделали» (их снимает та же кнопка) */
+function tickBtn(id, also = [], auto = false) {
+  const on = auto || [id, ...also].some(ticked);
+  return `<button class="btn small tick-btn${on ? " on" : ""}" data-act="tick" data-id="${esc(id)}"${also.length ? ` data-also="${esc(also.join("|"))}"` : ""} aria-pressed="${on}">${on ? `${CHECK_SM} Сделали` : "Сделали"}</button>`;
+}
+
+/* Что сделали в блоке: список заданий с галочками сверху блока (src/day-tasks.js) */
+function taskList(id, plan) {
+  const list = blockTasks(id, plan);
+  if (!list.length) return "";
+  const n = list.filter(x => x.done).length, all = n === list.length;
+  return `<div class="tasks-box${all ? " all" : ""}">
+    <p class="tasks-head">${all ? "Всё в блоке сделано" : `Сделано: ${n} из ${list.length}`}</p>
+    <ul class="tasks">${list.map(x => `<li class="${x.done ? "on" : ""}"><span class="tk" aria-hidden="true">${x.done ? CHECK_SM : ""}</span><span>${esc(x.name)}${x.need > 1 && !x.done ? ` — ${x.n} из ${x.need}` : ""}</span>${x.done ? `<span class="sr"> — сделали</span>` : ""}</li>`).join("")}</ul>
+  </div>`;
+}
+
+function miniBtn(id, sec, label) {
+  const on = ui.miniTarget === id && miniTimer.running;
+  return `<button id="${id}" class="btn small" data-act="mini" data-sec="${sec}" data-label="${esc(label)}">${on ? `Идёт: ${fmt(miniTimer.left)}` : esc(label)}</button>`;
+}
+
+function card(act, data, ic, title, sub) {
+  const attrs = Object.entries(data || {}).map(([k, v]) => `data-${k}="${v}"`).join(" ");
+  return `<button class="card" data-act="${act}" ${attrs}>${icon(ic)}<b>${title}</b><small>${sub}</small></button>`;
+}
+
+/* Кто занимается: кнопки с именами — на главной и на первом запуске, когда детей несколько (src/children.js) */
+function childrenBar() {
+  if (!hasSeveral()) return "";
+  return `<nav class="kids-bar" aria-label="Кто занимается">${children().map(c =>
+    `<button class="btn small${c.active ? " picked" : ""}" data-act="childPick" data-id="${c.id}" aria-pressed="${c.active}">${esc(c.name) || "Без имени"}</button>`).join("")}</nav>`;
+}
+
+/* ---------- «До 100» (ступень С4, с 1.7.0): примеры и картинки, без страницы и без S ----------
+   Тренажёр — src/overlays/hundred.js. Модуль ни от чего, кроме utils, не зависит:
+   его проверяет tests/hundred.spec.js прямо в Node.
+
+   Число рисуем, как в школе по Моро: десяток — пучок из 10 палочек, перевязанный посередине,
+   единица — отдельная палочка. 34 — 3 пучка и 4 палочки. Десятки стоят слева, единицы — справа:
+   «десятки с десятками, единицы с единицами».
+
+   Пример — {a, b, op, kind}: op "+" — a + b, op "-" — a − b, всё от 1 до 100. Виды по нарастающей (kind):
+     1 — круглые десятки: 30 + 20, 70 − 40;
+     2 — двузначное и однозначное без перехода: 34 + 5, 38 − 5;
+     3 — двузначное и круглые десятки: 34 + 20, 56 − 30;
+     4 — двузначное и двузначное без перехода: 34 + 25, 57 − 24;
+     5 — через десяток, однозначное: 38 + 5, 52 − 7, 40 − 3;
+     6 — через десяток, двузначное: 47 + 18, 63 − 28.
+   «Столбиком» — двузначное ± двузначное (виды 4 и 6), ответ тоже двузначный: запись по клеточкам,
+   сначала единицы, потом десятки; переход через десяток — точка над десятками (columnModel).
+   Отдельные факты по примерам не храним (их тысячи) — только круги в S.rounds. */
+
+const tensOf = n => Math.floor(n / 10), unitsOf = n => n % 10;
+const between$1 = (from, to) => from + rnd(to - from + 1);          // целое от from до to включительно
+const value = f => (f.op === "+" ? f.a + f.b : f.a - f.b);
+/* «34 + 25», «52 − 7» — минус «−», он есть во встроенном шрифте */
+const text = f => `${f.a} ${f.op === "+" ? "+" : "−"} ${f.b}`;
+/* Через десяток: единицы вместе — 10 и больше (сложение) или единиц не хватает (вычитание) */
+const crosses = f => (f.op === "+" ? unitsOf(f.a) + unitsOf(f.b) >= 10 : unitsOf(f.a) < unitsOf(f.b));
+
+/* Двузначное не круглое число: десятков from–to, единиц 1–9 */
+const twoDigit = (from, to) => 10 * between$1(from, to) + between$1(1, 9);
+
+/* Пример вида kind и действия op. Перебираем, пока не подойдёт: условия простые, подходит почти сразу */
+function makeExample(kind, op) {
+  for (let k = 0; k < 200; k++) {
+    let a, b;
+    // первое число — от 21: до 20 это ещё «Через десяток» (С3)
+    if (kind === 1) { a = 10 * between$1(1, 9); b = 10 * between$1(1, 9); }
+    else if (kind === 2 || kind === 5) { a = kind === 5 && op === "-" && !rnd(3) ? 10 * between$1(3, 9) : twoDigit(2, 8); b = between$1(2, 9); }
+    else if (kind === 3) { a = twoDigit(2, 8); b = 10 * between$1(1, 7); }
+    else { a = twoDigit(2, 8); b = twoDigit(1, 7); }
+    const f = { a, b, op, kind }, v = value(f);
+    if (op === "-" && b >= a) continue;
+    if (v < 1 || v > 100) continue;
+    if (kind === 1 && (op === "+" ? v > 100 : v < 10)) continue;
+    if ((kind === 2 || kind === 3 || kind === 4) && crosses(f)) continue;
+    if (kind === 4 && op === "-" && tensOf(a) <= tensOf(b)) continue;
+    if ((kind === 5 || kind === 6) && !crosses(f)) continue;
+    if (kind === 6 && op === "-" && tensOf(a) <= tensOf(b)) continue;
+    return f;
+  }
+  return { a: 30, b: 20, op, kind: 1 };                                // не случится, но экран не сломается
+}
+
+/* Круги «по нарастающей»: сначала лёгкое, к концу — через десяток; последним — снова лёгкий пример:
+   заканчиваем на удаче. С пучками — 8 примеров, в уме — 10 (признак перехода С4: «10 примеров, 9 верно»).
+   Сложение и вычитание по очереди — поровну */
+const PLAN = { pic: [1, 2, 3, 4, 5, 5, 6, 1], mind: [1, 2, 3, 4, 4, 5, 5, 6, 6, 1], col: [4, 4, 6, 6, 6, 4] };
+function hundredRound(mode) {
+  const kinds = PLAN[mode] || PLAN.pic, first = rnd(2) ? "+" : "-", out = [];
+  // столбиком ответ — две клетки: от 10 до 99
+  const fits = f => !out.some(x => x.a === f.a && x.b === f.b && x.op === f.op) && (mode !== "col" || (value(f) >= 10 && value(f) <= 99));
+  kinds.forEach((kind, i) => {
+    const op = i % 2 ? (first === "+" ? "-" : "+") : first;
+    let f = makeExample(kind, op);
+    for (let k = 0; k < 50 && !fits(f); k++) f = makeExample(kind, op);
+    out.push(f);
+  });
+  return out;
+}
+
+/* «Столбиком»: цифры по разрядам и точка. dot — "carry" (сложили единицы — вышел десяток, его запомнили)
+   или "borrow" (единиц не хватает — заняли десяток), null — без перехода. Точку ставят над десятками
+   первого числа: при сложении — когда единицы записаны, при вычитании — сразу, до счёта единиц */
+function columnModel(f) {
+  const v = value(f);
+  return { a: [tensOf(f.a), unitsOf(f.a)], b: [tensOf(f.b), unitsOf(f.b)], ans: [tensOf(v), unitsOf(v)],
+    dot: crosses(f) ? (f.op === "+" ? "carry" : "borrow") : null };
+}
+
+/* Цифры наоборот: 34 → 43. Нет такого числа (40, 44) — null */
+function swapDigits(n) {
+  const t = tensOf(n), u = unitsOf(n);
+  return n >= 10 && n < 100 && u && u !== t ? 10 * u + t : null;
+}
+
+/* Четыре ответа: верный и три рядом; все разные, от 0 до 100.
+   «Сколько тут?» (число n): переставленные цифры (34 → 43), на 1 больше или меньше, на 10 больше или меньше.
+   Пример: сначала то, что получается, если забыть про переход (47 + 18 → 55, 52 − 7 → 55),
+   потом ±1, ±10 и цифры наоборот */
+function options$2(right, first) {
+  const ok = v => Number.isInteger(v) && v >= 0 && v <= 100 && v !== right;
+  const out = [];
+  for (const v of first) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
+  for (let d = 2; out.length < 3 && d < 30; d++) for (const v of [right + d, right - d]) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
+  return shuffle([right, ...out]);
+}
+function tensOptions(n) {
+  const side = d => { const both = [n + d, n - d].filter(v => v >= 1 && v <= 100); return both.length > 1 && rnd(2) ? both.reverse() : both; };
+  const one = side(1), ten = side(10);                        // у 95 на 10 больше не бывает — тогда на 10 меньше
+  return options$2(n, [swapDigits(n), one[0], ten[0], one[1], ten[1]]);
+}
+function exampleOptions(f) {
+  const p = value(f), slip = crosses(f) ? [f.op === "+" ? p - 10 : p + 10] : [];
+  return options$2(p, [...slip, ...shuffle([p + 1, p - 1, p + 10, p - 10, swapDigits(p)])]);
+}
+
+/* «Сколько тут?»: 5 чисел — круглое, до 50, два больших, последним — маленькое (заканчиваем на удаче).
+   Цифры разные и единицы не ноль (кроме круглого): тогда «цифры наоборот» — тоже число */
+function tensRound() {
+  const pick = (from, to) => { for (;;) { const n = twoDigit(from, to); if (swapDigits(n)) return n; } };
+  const out = [10 * between$1(2, 9)];
+  for (const [from, to] of [[1, 4], [5, 9], [5, 9], [1, 2]]) {
+    let n = pick(from, to);
+    for (let k = 0; k < 30 && out.includes(n); k++) n = pick(from, to);
+    out.push(n);
+  }
+  return out;
+}
+
+/* ---------- Картинка: пучки и палочки ----------
+   Что нарисовано: {tens: [{c, x}], units: [{c, hl, x}]}. c — чьи: "a" — первое число (синие),
+   "b" — второе (оранжевые); hl — маркером; x — зачёркнуто (отняли).
+   Число n — n / 10 пучков и n % 10 палочек, все синие.
+   a + b: десятки a и десятки b рядом, единицы тоже; через десяток — маркером те десять палочек,
+     из которых выйдет новый пучок: все единицы a и сколько надо единиц b (47 + 18: 7 синих и 3 оранжевые).
+   a − b: число a; что отняли — зачёркнуто: палочки с конца, пучки с конца. Единиц не хватает — один пучок
+     развязали: его 10 палочек маркером рядом со своими; зачёркнуты свои и ещё сколько надо с конца развязанного,
+     как в «Через десяток»: 52 − 7 = 52 − 2 − 5 (4 пучка, 2 свои палочки и 5 из развязанного зачёркнуты). */
+function sticksModel(f) {
+  const rep = (n, item) => Array.from({ length: Math.max(0, n) }, () => ({ ...item }));
+  if (typeof f === "number") return { tens: rep(tensOf(f), { c: "a" }), units: rep(unitsOf(f), { c: "a" }) };
+  const ta = tensOf(f.a), ua = unitsOf(f.a), tb = tensOf(f.b), ub = unitsOf(f.b);
+  if (f.op === "+") {
+    const fill = ua + ub >= 10 ? 10 - ua : 0;
+    return { tens: [...rep(ta, { c: "a" }), ...rep(tb, { c: "b" })],
+      units: [...rep(ua, fill ? { c: "a", hl: true } : { c: "a" }), ...rep(ub, { c: "b" }).map((s, i) => (i < fill ? { ...s, hl: true } : s))] };
+  }
+  const borrow = ua < ub;
+  const tens = rep(borrow ? ta - 1 : ta, { c: "a" }), units = [...rep(ua, { c: "a" }), ...rep(borrow ? 10 : 0, { c: "a", hl: true })];
+  if (borrow) units.forEach((s, i) => { if (i < ua || i >= units.length - (ub - ua)) s.x = true; });   // свои и с конца развязанного
+  else for (let i = 0; i < ub; i++) units[units.length - 1 - i].x = true;                               // палочки — с конца
+  for (let i = 0; i < tb; i++) tens[tens.length - 1 - i].x = true;                                      // и пучки — с конца
+  return { tens, units };
+}
+/* Сколько осталось незачёркнутым — это и есть ответ (проверяет tests/hundred.spec.js) */
+const modelValue = m => 10 * m.tens.filter(t => !t.x).length + m.units.filter(u => !u.x).length;
+
+const cls = (base, s) => [base, s.c, s.hl ? "hl" : "", s.x ? "x" : ""].filter(Boolean).join(" ");
+const tensWord = n => plural(n, "десяток", "десятка", "десятков"), unitsWord = n => plural(n, "единица", "единицы", "единиц");
+/* «34 — это 3 десятка и 4 единицы», «30 — это 3 десятка» */
+function tensSay(n) {
+  const t = tensOf(n), u = unitsOf(n);
+  if (n === 100) return "100 — это 10 десятков";
+  return `${n} — это ${t ? `${t} ${tensWord(t)}` : ""}${t && u ? " и " : ""}${u ? `${u} ${unitsWord(u)}` : ""}`;
+}
+/* Пучок рисуем синей ручкой: 10 палочек, стянутых посередине, и красная лента. Палочки — от верха
+   к перетяжке и снова врозь (кривые), цвет — currentColor: синий у первого числа, оранжевый у второго */
+const BUNDLE = (() => {
+  const sticks = Array.from({ length: 10 }, (_, i) => {
+    const x = 2.5 + i * 2.55, w = 9.5 + i * 1;                         // вверху и внизу врозь, у ленты — тесно
+    return `M${x.toFixed(2)} 3C${x.toFixed(2)} 15 ${w} 21 ${w} 30C${w} 39 ${x.toFixed(2)} 45 ${x.toFixed(2)} 57`;
+  }).join("");
+  return `<svg viewBox="0 0 28 60" aria-hidden="true" focusable="false"><path d="${sticks}"/><rect x="7.5" y="26" width="13" height="8" rx="2.5"/></svg>`;
+})();
+/* Разметка картинки: пучок — <i class="bundle a">, палочка — <i class="stick a">; подписи «десятки» и «единицы» */
+function sticksHTML(f) {
+  const m = sticksModel(f);
+  // подпись — что нарисовано, а не ответ: «3 пучка и 4 палочки»
+  const what = n => [tensOf(n) ? `${tensOf(n)} ${plural(tensOf(n), "пучок", "пучка", "пучков")}` : "", unitsOf(n) ? `${unitsOf(n)} ${plural(unitsOf(n), "палочка", "палочки", "палочек")}` : ""].filter(Boolean).join(" и ");
+  const label = typeof f === "number" ? what(f) : `${text(f)}: ${f.op === "+" ? "синие и оранжевые пучки и палочки" : "пучки и палочки, что отняли, — зачёркнуты"}`;
+  const group = (list, base, name) => (list.length
+    ? `<span class="hund-grp ${base === "bundle" ? "tens" : "units"}"><span class="hund-row">${list.map(s => `<i class="${cls(base, s)}">${base === "bundle" ? BUNDLE : ""}</i>`).join("")}</span><small>${name}</small></span>` : "");
+  return `<div class="hund-pic" role="img" aria-label="${label}">${group(m.tens, "bundle", "десятки")}${group(m.units, "stick", "единицы")}</div>`;
+}
+
+/* =============================================================
+   ВХОДНАЯ ПРОВЕРКА ДЛЯ НОВОЙ СЕМЬИ — «Узнаем, с чего начать» (docs/metodika.md, «Входная проверка»)
+   Только данные и чистые функции — без страницы и без S: проверяет tests/entry-check.spec.js в Node.
+   Экраны — src/overlays/entry-check.js (детский, «Покажи, что умеешь») и src/screens/check.js (родителю).
+
+   Две линии — чтение и счёт. В каждой короткие пробы по нарастающей: проба ступени n — это
+   её признак перехода коротко («уже умеет то, что осваивают на n»). Получилось — следующая проба;
+   не получилось — линия остановлена, ступень найдена: n (там и начнём). Прошёл все — последняя
+   ступень (Ч7, С8). Где ответ выбирают из нескольких, его можно угадать — поэтому проба из
+   нескольких ходов: из 4 ходов 3 с первого раза (угадать так — около 5%); где слушать надо
+   (читает вслух) — отмечает родитель: «Получилось» / «Не получилось».
+   ============================================================= */
+
+/* Чтение. n — ступень, которую проверяет проба; kind — как она устроена:
+   pick  — ходы с ответом из нескольких (нажимает ребёнок), mark — отмечает родитель,
+   grid  — родитель отмечает знакомые буквы в сетке, sent — читает и отвечает на вопросы */
+const READ_PROBES = [
+  { id: "sound", n: 0, kind: "pick", name: "Первый звук" },
+  { id: "abc", n: 1, kind: "grid", name: "Буквы" },
+  { id: "syl", n: 2, kind: "mark", name: "Слоги" },
+  { id: "words", n: 3, kind: "mark", name: "Слова" },
+  { id: "hard", n: 4, kind: "mark", name: "Трудные слоги", early: 3 },   // букв знает не все — ещё Ч3: в трудных слогах все буквы до Ь
+  { id: "sent", n: 5, kind: "sent", name: "Предложения с вопросами" },
+  { id: "text", n: 6, kind: "mark", name: "Текст" }
+];
+/* Счёт: все пробы — ходы с ответом из нескольких */
+const COUNT_PROBES = [
+  { id: "cnt", n: 0, name: "Сколько предметов" },
+  { id: "c1", n: 1, name: "Состав 5 и 10" },
+  { id: "c2", n: 2, name: "Примеры до 10" },
+  { id: "c3", n: 3, name: "Через десяток" },
+  { id: "c4", n: 4, name: "До 100" },
+  { id: "c5", n: 5, name: "Счёт группами" },
+  { id: "c6", n: 6, name: "Умножение на 2, 5, 10" },
+  { id: "c7", n: 7, name: "Таблица умножения" },
+  { id: "c8", n: 8, name: "Деление" }
+];
+const PROBES = { read: READ_PROBES, count: COUNT_PROBES };
+const TOP = { read: 7, count: 8 };           // прошёл все пробы линии — последняя ступень
+
+const MOVES = 4, PASS = 3;                    // из 4 ходов — 3 с первого раза
+const CNT_MOVES = 2;                          // «Сколько?» — два хода, оба с первого раза (признак С0: «10 предметов без ошибок»)
+/* Проба с ходами пройдена: ok — сколько ходов с первого раза, of — сколько всего */
+const pickPassed = (id, ok, of) => (id === "cnt" ? ok === of : ok >= Math.min(PASS, of));
+
+/* ---------- Чтение ---------- */
+/* Буквы: дальше слогов не идём, пока он не знает хотя бы трёх гласных и двух согласных —
+   иначе слогов не сложить (слоги — только из знакомых букв, как в «Слогах из букв») */
+const lettersEnough = letters => letters.filter(isVowel).length >= 3 && letters.filter(isCons).length >= 2;
+/* Трудные слоги (Ч4) — нужны все буквы до Я: Й, Е, Ё, Ю, Я и Ь в них есть. Ъ, Ч, Щ, Ц, Ф — по желанию */
+const ALL_FOR_HARD = ABC.slice(0, ABC.indexOf("Ь") + 1);
+const lettersAll = letters => ALL_FOR_HARD.every(L => letters.includes(L));
+const sortABC = letters => ABC.filter(L => letters.includes(L));
+
+/* «Первый звук»: 4 хода из круга «Звуков» — три картинки, на нужный звук одна */
+const soundMoves = () => soundRound("first").slice(0, MOVES);
+/* Простые буквы для слогов и слов: гласные А О У Ы И и твёрдые согласные первых групп и пятой (до Ж).
+   Ч2 и Ч3 — это слияние и слова, а не мягкие и трудные слоги: те — проба Ч4 */
+const EASY = new Set(["А", "О", "У", "Ы", "И", ..."МСЛНРШХКПТБДГВЗЖ"]);
+const easyOf = letters => sortABC(letters).filter(L => EASY.has(L));
+/* Слоги — 6 открытых слогов из знакомых простых букв, заглавными */
+const SYL_N = 6;
+const sylProbe = letters => spread(openSyllables(easyOf(letters)), SYL_N);
+/* Слова — 5 слов из знакомых букв: сначала в два слога (не односложные — их можно узнать целиком), мало — какие есть.
+   Меньше 4 слов — пробы нет: из знакомых букв слов пока не сложить */
+const WORD_N = 5;
+function wordProbe(letters) {
+  const easy = readWordsFor(easyOf(letters)).filter(w => w === w.toLowerCase());
+  const all = easy.length >= 4 ? easy : readWordsFor(sortABC(letters)).filter(w => w === w.toLowerCase());
+  if (all.length < 4) return [];
+  const two = shuffle(all.filter(w => syllables(w) === 2)), rest = shuffle(all.filter(w => syllables(w) !== 2));
+  return [...two, ...rest].slice(0, WORD_N);
+}
+/* Трудные слоги (Ч4): стечения, мягкие Я–Ё–Е–Ю, Ь, Й, ЖИ–ШИ, ЧА–ЩУ — по одному каждого вида */
+const HARD = ["СТО", "КРА", "ЛЯ", "НЁ", "ДЕНЬ", "МАЙ", "ЖИ", "ЩУ"];
+/* Предложения с вопросами (Ч5): текст на 20–30 слов, два вопроса по три ответа; верный — первый в списке */
+const SENT = {
+  t: ["У Тани есть кот Мурзик.", "Он рыжий и пушистый.", "Утром Мурзик спит на окне.", "А вечером он играет с мячиком."],
+  qs: [
+    { q: "Как зовут кота?", a: ["Мурзик", "Барсик", "Пушок"] },
+    { q: "Где кот спит утром?", a: ["на окне", "на диване", "в коробке"] }
+  ]
+};
+/* Текст (Ч6): 60–70 слов — бегло и пересказал своими словами, это уже Ч7 «Беглость» */
+const TEXT = {
+  name: "На речке",
+  t: ["Летом мы с дедушкой ходили на речку.", "Дедушка взял удочки, а я — ведро и хлеб.",
+    "Мы долго сидели на берегу и смотрели на поплавки.", "Вдруг мой поплавок дёрнулся и ушёл под воду.",
+    "Я потянул удочку, и на крючке забилась серебристая рыбка.", "Дедушка помог мне её снять и сказал, что я настоящий рыбак.",
+    "Вечером бабушка пожарила рыбу, и мы ели её все вместе."]
+};
+
+/* ---------- Счёт ---------- */
+const between = (from, to) => from + rnd(to - from + 1);
+const range$1 = (from, to) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
+/* Четыре ответа: верный и три рядом (first — сначала эти), все разные, от lo до hi */
+function options$1(right, first, lo = 0, hi = 100) {
+  const ok = v => Number.isInteger(v) && v >= lo && v <= hi && v !== right;
+  const out = [];
+  for (const v of first) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
+  for (let d = 1; out.length < 3 && d < 50; d++) for (const v of [right + d, right - d]) if (ok(v) && !out.includes(v) && out.length < 3) out.push(v);
+  return shuffle([right, ...out]);
+}
+/* Пример: q — что на экране («3 + ? = 5»), a — верный ответ, opts — четыре ответа */
+const ex = (q, a, near, lo, hi) => ({ q, a, opts: options$1(a, near, lo, hi) });
+const plus = (a, b) => `${a} + ${b}`, minus = (a, b) => `${a} − ${b}`;
+
+/* С0: «Сколько?» — предметы лежат неровно, ответ — цифра 1–10; второй ход — всегда 10 */
+function cntMoves() {
+  const kinds = shuffle(COUNT_THINGS);
+  return [between(5, 8), 10].map((n, i) => ({ n, kind: kinds[i], place: scatter(n, 5, 4, 6, 3) }));
+}
+/* С1: состав 5 и 10 — «3 + ? = 5», «10 − 4 = ?»; С2: остальные примеры до 10 в уме;
+   С3: через десяток; по очереди сложение и вычитание */
+const PAIRS$1 = [...range$1(1, 4).map(a => [a, 5]), ...range$1(1, 9).map(a => [a, 10])];
+function c1Moves() {
+  return shuffle(PAIRS$1).slice(0, MOVES).map(([a, s], i) => (i % 2
+    ? ex(`${minus(s, a)} = ?`, s - a, [s - a + 1, s - a - 1, a], 0, 10)
+    : ex(`${plus(a, "?")} = ${s}`, s - a, [s - a + 1, s - a - 1, s], 0, 10)));
+}
+const ADD10 = range$1(2, 7).flatMap(a => range$1(2, 9 - a).filter(b => a + b !== 5 && a + b !== 10).map(b => [a, b]));
+const ADD20 = range$1(2, 9).flatMap(a => range$1(2, 9).filter(b => a + b > 10).map(b => [a, b]));
+function sumMoves(list) {
+  return shuffle(list).slice(0, MOVES).map(([a, b], i) => (i % 2
+    ? ex(`${minus(a + b, b)} = ?`, a, [a + 1, a - 1, a + b + b, a + 2], 1, 20)
+    : ex(`${plus(a, b)} = ?`, a + b, [a + b + 1, a + b - 1, Math.abs(a - b), a + b - 10], 1, 20)));
+}
+/* С4: до 100 — двузначное ± однозначное, ± круглые десятки, двузначное ± двузначное, с переходом */
+function c4Moves() {
+  return [[2, "+"], [3, "-"], [4, "+"], [5, "-"]].map(([kind, op]) => {
+    let f = makeExample(kind, op);
+    for (let k = 0; k < 50 && value(f) < 11; k++) f = makeExample(kind, op);   // «31 − 30 = 1» — это не про сотню
+    const opts = exampleOptions(f);
+    return { q: `${text(f)} = ?`, a: value(f), opts };
+  });
+}
+/* С5: цепочка — три числа, какое дальше? По 2, 5, 10 и 3 */
+function c5Moves() {
+  return [2, 5, 10, 3].map(s => {
+    const start = s === 10 ? between(1, 9) : s * between(1, 4) + (s === 2 ? rnd(2) : between(0, s - 1));
+    const nums = [0, 1, 2].map(i => start + i * s), a = start + 3 * s;
+    return { q: `${nums.join(", ")}, ?`, a, opts: options$1(a, [a + 1, a - 1, a - s + 1, a + s], 1, 100) };
+  });
+}
+/* С6: × 2, × 5, × 10; С7: × 3, × 4, × 6 — × 9. Ответы рядом: на множитель больше и меньше и сложение вместо умножения */
+function multMoves(rows, cols) {
+  const facts = rows.flatMap(a => cols.map(b => [a, b]));
+  return shuffle(facts).slice(0, MOVES).map(([a, b]) => {
+    const [x, y] = rnd(2) ? [a, b] : [b, a], p = a * b;
+    return { q: `${x} × ${y} = ?`, a: p, opts: options$1(p, [p + a, p - a, a + b, p + b], 1, 100) };
+  });
+}
+/* С8: деление из таблицы умножения — те же ответы, что в «Делении» */
+function c8Moves() {
+  return shuffle(DIV_FACTS.filter(f => f.d > 2 && f.q > 2)).slice(0, MOVES).map(f => ({ q: `${f.n} : ${f.d} = ?`, a: f.q, opts: divOptions(f) }));
+}
+
+/* Ходы пробы. letters — знакомые буквы (для слогов и слов) */
+function probeMoves(id, letters = []) {
+  switch (id) {
+    case "sound": return soundMoves();
+    case "syl": return sylProbe(letters);
+    case "words": return wordProbe(letters);
+    case "hard": return HARD;
+    case "cnt": return cntMoves();
+    case "c1": return c1Moves();
+    case "c2": return sumMoves(ADD10);
+    case "c3": return sumMoves(ADD20);
+    case "c4": return c4Moves();
+    case "c5": return c5Moves();
+    case "c6": return multMoves([2, 5, 10], range$1(2, 9));
+    case "c7": return multMoves([3, 4, 6, 7, 8, 9], range$1(3, 9));
+    case "c8": return c8Moves();
+    default: return [];
+  }
+}
+
+/* Итог линии по ответам. done — пройденные пробы по порядку: [{id, ok: true | false}];
+   letters — знакомые буквы (для чтения). Ступень — та, на пробе которой остановились;
+   пробы, которой нельзя дать (мало букв для слогов, слов или трудных слогов), — тоже остановка.
+   Возвращает { n, stop: id пробы, на которой остановились, или null — прошёл все } */
+function lineResult(line, done) {
+  const list = PROBES[line];
+  for (const p of list) {
+    const r = done.find(x => x.id === p.id);
+    if (!r) return { n: p.early ?? p.n, stop: p.id };      // пробы не было: не хватило букв
+    if (!r.ok) return { n: p.n, stop: p.id };
+  }
+  return { n: TOP[line], stop: null };
+}
+/* Что дальше в линии: следующая проба или null — линия остановлена (не получилось) или пройдена.
+   Чтение: после букв — слоги, только если букв хватает; трудные слоги — если знает все буквы до Ь;
+   слов из знакомых букв не сложить — тоже остановка */
+function nextProbe(line, done, letters = []) {
+  if (done.some(x => !x.ok)) return null;
+  const p = PROBES[line][done.length];
+  if (!p) return null;
+  if (p.id === "syl" && !lettersEnough(letters)) return null;
+  if (p.id === "hard" && !lettersAll(letters)) return null;
+  if (p.id === "words" && wordProbe(letters).length < 4) return null;
+  return p;
+}
+
+/* --- Входная проверка: экраны родителя (детский — src/overlays/entry-check.js) ---
+   Начало: что это, сколько времени, «Начать», «Выберу сам» (к ступеням в настройках).
+   Итог (ui.chk.phase = done): ступени по линиям, что получилось по пробам и кнопка «Начать» —
+   только она пишет в S: ступени — в S.stage (как выбор родителя), отмеченные буквы — в S.letters,
+   когда была проверка — в S.check = {d, read, count}. Слово «проверка» — только здесь, у родителя. */
+
+/* Предлагать проверку на главной: новая семья — ступени не выбраны вручную, чтение неизвестно,
+   занятий не было и проверку ещё не проходили. Мирону и старым копиям с историей — ничего */
+const checkOffer = () => !S.check && !stageManual("read") && !stageManual("count") && stageNow("read") === null && !S.sessions.length;
+
+function checkCallout() {
+  return `<div class="callout check-offer"><p><b>Узнаем, с чего начать?</b> Входная проверка — 10–15 минут: короткие пробы по чтению и счёту покажут ступени, и в «Тренажёрах» сверху будет нужное.</p>
+    <div class="tool-row"><button class="btn primary" data-act="go" data-to="check">Пройти проверку</button><button class="btn" data-act="checkSelf">Выберу сам</button></div></div>`;
+}
+
+/* Итог по ответам: {read: {n, stop}, count: {n, stop}} */
+const checkResult = g => ({ read: lineResult("read", g.done.read), count: lineResult("count", g.done.count) });
+
+function lineList(line, g, res) {
+  const done = g.done[line];
+  const rows = PROBES[line].map(p => {
+    const r = done.find(x => x.id === p.id);
+    if (r) return `<li class="${r.ok ? "ok" : "stop"}"><b>${p.name}</b> — ${r.got}${r.ok ? "" : ". Здесь и начнём"}</li>`;
+    if (p.id === res.stop) return `<li class="stop"><b>${p.name}</b> — пока рано${line === "read" ? ": не хватает знакомых букв" : ""}. Здесь и начнём</li>`;
+    return "";
+  }).join("");
+  return `<ol class="check-list">${rows}</ol>`;
+}
+
+function checkView() {
+  const g = ui.chk;
+  if (g && g.phase === "done") {
+    const res = checkResult(g), read = STAGES.read[res.read.n], count = STAGES.count[res.count.n];
+    return `
+    ${topbar("Входная проверка")}
+    <h1 class="hand">Итог входной проверки</h1>
+    <p class="lead check-sum">Чтение — <b>${stageLabel(read)}</b>, счёт — <b>${stageLabel(count)}</b>.</p>
+    <section class="part">
+      <h2 class="hand">Чтение</h2>
+      ${lineList("read", g, res.read)}
+      <p class="hint">Осваиваем: ${read.about}. Дальше — когда ${read.next}.</p>
+      ${g.letters.length ? `<p class="hint">${g.letters.length === ABC.length ? "Все 33 буквы станут зелёными в «Буквах»." : `Знакомые буквы (${g.letters.length}) станут зелёными в «Буквах»: ${g.letters.join(" ")}. Остальные — по одной, по порядку.`}</p>` : ""}
+      <h2 class="hand">Счёт</h2>
+      ${lineList("count", g, res.count)}
+      <p class="hint">Осваиваем: ${count.about}. Дальше — когда ${count.next}.</p>
+    </section>
+    <button class="btn primary big" data-act="checkSave">Начать</button>
+    <p class="hint">Ступени можно поменять в любой момент: Настройки → «Ступени».</p>
+    <div class="tool-row"><button class="btn" data-act="checkGo">Пройти заново</button></div>`;
+  }
+  return `
+  ${topbar("Входная проверка")}
+  <h1 class="hand">Узнаем, с чего начать</h1>
+  <p class="lead">Входная проверка — 10–15 минут. Ребёнок отвечает на своём экране, ты ведёшь: говоришь звуки, слушаешь, как он читает, и отмечаешь.</p>
+  <ol class="check-steps">
+    <li><b>Чтение:</b> первый звук в слове → какие буквы знает (отметишь в таблице из 33 букв) → слоги → слова → трудные слоги → предложения с вопросами → текст.</li>
+    <li><b>Счёт:</b> сколько предметов → состав 5 и 10 → примеры до 10 → через десяток → до 100 → счёт группами → умножение → деление.</li>
+  </ol>
+  <p class="hint">Пробы идут по нарастающей. Как только что-то не получилось — эта часть останавливается: ступень найдена, с неё и начнёте. Не подсказывай — так точнее. В конце покажем итог, ступени запишутся только по кнопке «Начать».</p>
+  ${S.check ? `<p class="hint">Прошлая проверка — ${humanDate(S.check.d)}: чтение ${STAGES.read[S.check.read] ? STAGES.read[S.check.read].code : "—"}, счёт ${STAGES.count[S.check.count] ? STAGES.count[S.check.count].code : "—"}.</p>` : ""}
+  <button class="btn primary big" data-act="checkGo">Начать проверку</button>
+  <div class="tool-row"><button class="btn" data-act="checkSelf">Выберу сам</button></div>`;
+}
+
+/* ---------- «Цепочки» (ступень С5, с 1.7.0): счёт группами, данные без страницы и без S ----------
+   Тренажёр — src/overlays/chain.js (прежняя «Цепочка по два»). Модуль зависит только от utils:
+   его проверяет tests/chain.spec.js прямо в Node.
+   Цепочка — 10 чисел с шагом 2, 3, 5 или 10, вперёд или назад, от любого числа; все от 1 до 100.
+   По 2 вперёд — как было всегда: от нечётного или чётного числа 1–10 (те же вызовы Math.random,
+   в том же порядке: в тестах он подменён, и прежние раскладки не должны сдвинуться).
+   По 2 назад тоже бывает от нечётного и от чётного: признак перехода С5 — «цепочки без сбоев,
+   по 2 — и от нечётного». */
+const CHAIN_STEPS = [2, 3, 5, 10];
+const CHAIN_LEN = 10;
+const STEP_WORD = { 2: "два", 3: "три", 5: "пять", 10: "десять" };
+
+/* С какого числа: [от, до] — так, чтобы вся цепочка была от 1 до 100 */
+const STARTS = {
+  up: { 3: [1, 20], 5: [1, 10], 10: [1, 10] },
+  down: { 2: [19, 39], 3: [28, 50], 5: [46, 60], 10: [91, 100] }
+};
+
+/* Начало цепочки: {start, kind}; kind — "odd" | "even" у шага 2, иначе null */
+function chainStart(step, back, kind) {
+  if (step === 2) {
+    const odd = kind === "odd" || (kind !== "even" && Math.random() < 0.5);
+    let start = back ? STARTS.down[2][0] + rnd(STARTS.down[2][1] - STARTS.down[2][0] + 1) : 1 + rnd(9);
+    if (odd !== (start % 2 === 1)) start++;
+    return { start, kind: odd ? "odd" : "even" };
+  }
+  const [from, to] = STARTS[back ? "down" : "up"][step];
+  return { start: from + rnd(to - from + 1), kind: null };
+}
+/* Числа цепочки по порядку */
+const chainNums = (start, step, back, len = CHAIN_LEN) => Array.from({ length: len }, (_, i) => start + (back ? -i : i) * step);
+/* Имя цепочки в S.rounds: «chain-3», «chain-3-back» */
+const chainKey = (step, back) => `chain-${step}${back ? "-back" : ""}`;
+
+/* =============================================================
+   «ПОРА НА СЛЕДУЮЩУЮ СТУПЕНЬ» — общая подсказка родителю (на главной и в итоге занятия)
+   Методика: дальше — когда признак перехода выполнен два дня подряд; приложение подсказывает,
+   решает родитель. Здесь собраны признаки, которые можно измерить по данным тренажёров:
+   чтение  Ч0 — «Первый звук» 9 из 10 (S.rounds «sounds»), два дня подряд;
+           Ч1 — вся первая группа букв (А У О И Ы) и хотя бы одна согласная — зелёные: узнаёт с первого
+                раза в двух разных днях; из них уже складываются первые слоги (решение: Ч1–Ч3 идут
+                вперемешку, на Ч2 нужны гласные и согласная, а не весь алфавит);
+           Ч2 — «Слияние» 20 из 20 два дня подряд; Ч3 — «Читаем слова» 10 из 10 не по буквам два дня
+                подряд; Ч5 — «Предложения» 2 из 3 два дня подряд;
+   счёт    С0 — круг «Посчитай» (в каждом есть 10 предметов) весь с первого раза, два дня подряд;
+           С1 — все пары до 5 и до 10 (3 + 2, 5 − 3, 6 + 4, 10 − 6) в «Примерах до 10» зелёные:
+                в уме с первого раза в двух разных днях;
+           С2 — «Примеры до 10» в уме: 10 примеров не дольше минуты, 9 с первого раза, два дня подряд;
+           С3 — «Через десяток» в уме: 10 примеров, 9 с первого раза, два дня подряд;
+           С4 — «До 100» в уме: 10 примеров, 9 с первого раза, два дня подряд;
+           С5 — все цепочки вперёд (по 2, 3, 5, 10) без сбоев в двух разных днях;
+           С7 — все 44 клетки таблицы умножения зелёные.
+   Не измеряются — решает родитель сам: Ч4 (таблица без запинок за минуту — читает вслух),
+   Ч6 (уровни текстов — внутри ступени, по замеру), Ч7 и С8 — последние, С6 (рисует ряды — на бумаге).
+   «Пока рано» (ACT.stageLater) прячет подсказку до нового успеха: S.stageLater[line] = {n, d} —
+   ступень и последний день, на котором держался признак; подсказка вернётся, когда признак
+   выполнится на более позднем дне. Поля нет в DEFAULT_STATE: появляется только после «Пока рано».
+   ============================================================= */
+
+/* Последний день, когда признак выполнен два дня подряд по кругам тренажёра t, или null */
+function twoDays(t, test) {
+  return passedTwoDays(t, test) ? roundsOf(t).at(-1).d : null;
+}
+/* Все факты зелёные (s ≥ 2) — последний день среди них; иначе null */
+function allGreen(store, keys) {
+  if (!keys.length || !keys.every(k => store[k] && store[k].s >= 2)) return null;
+  return keys.map(k => store[k].d).sort().at(-1);
+}
+const isPair = f => (f.op === "+" ? f.a + f.b === 5 || f.a + f.b === 10 : f.a === 5 || f.a === 10);
+const PAIRS = [...ADD10$1, ...SUB10].filter(isPair).map(calcKey);      // 20 фактов: пары до 5 и до 10
+const greenLetter = L => S.letters[L] && S.letters[L].s >= 2;
+
+/* Признак ступени n: {day, how} — выполнен (how — чем, для родителя), иначе null */
+const SIGNS = {
+  read: {
+    0: () => ({ day: twoDays("sounds", r => r.of >= 10 && r.ok >= 9), how: "«Первый звук» 9 из 10 два дня подряд" }),
+    1: () => {
+      const keys = [...ABC_GROUPS[0], ...ABC_GROUPS.flat().filter(L => isCons(L) && greenLetter(L)).slice(0, 1)];
+      return { day: keys.some(isCons) ? allGreen(S.letters, keys) : null, how: "гласные А У О И Ы и первая согласная узнаёт сразу — в двух разных днях" };
+    },
+    2: () => ({ day: twoDays("merge", r => r.of >= 20 && r.ok >= 20), how: "20 слогов из 20 слогом два дня подряд" }),
+    3: () => ({ day: twoDays("words3-read", r => r.of >= 10 && r.ok >= 10), how: "10 слов из 10 не по буквам два дня подряд" }),
+    5: () => ({ day: twoDays("sentences", r => r.ok >= 2), how: "в «Предложениях» 2 верных ответа из 3 два дня подряд" })
+  },
+  count: {
+    0: () => ({ day: twoDays("count", r => r.of >= 5 && r.ok >= r.of), how: "в «Посчитай» все предметы до 10 с первого раза два дня подряд" }),
+    1: () => ({ day: allGreen(S.calc, PAIRS), how: "все пары до 5 и до 10 вспоминает сразу — в двух разных днях" }),
+    2: () => ({ day: twoDays("calc10", r => r.sec != null && r.of >= 10 && r.ok >= 9 && r.sec <= 60), how: "10 примеров до 10 в уме за минуту, 9 с первого раза, два дня подряд" }),
+    3: () => ({ day: twoDays("calc20", r => r.sec != null && r.of >= 10 && r.ok >= 9), how: "10 примеров через десяток в уме, 9 с первого раза, два дня подряд" }),
+    4: () => ({ day: twoDays("hundred-mind", r => r.of >= 10 && r.ok >= 9), how: "10 примеров до 100 в уме, 9 с первого раза, два дня подряд" }),
+    5: () => {
+      const days = CHAIN_STEPS.map(s => [...new Set(roundsOf(chainKey(s, false)).filter(r => r.ok >= r.of).map(r => r.d))]);
+      return { day: days.every(d => d.length >= 2) ? days.flat().sort().at(-1) : null, how: "все цепочки вперёд — по 2, 3, 5 и 10 — без сбоев в двух разных днях" };
+    },
+    7: () => ({ day: allGreen(S.mult, MULT_FACTS), how: "все 44 клетки таблицы умножения зелёные" })
+  }
+};
+
+/* Подсказка по лестнице line: {line, n, to, day, text} или null */
+function nextHint(line) {
+  const n = stageNow(line), sign = n === null ? null : SIGNS[line][n];
+  if (!sign || n + 1 >= STAGES[line].length) return null;
+  const { day, how } = sign();
+  if (!day) return null;
+  const later = S.stageLater && S.stageLater[line];
+  if (later && later.n === n && later.d >= day) return null;           // «Пока рано» — до нового успеха
+  const cur = STAGES[line][n], to = STAGES[line][n + 1];
+  return { line, n, to: n + 1, day,
+    text: `${line === "read" ? "Чтение" : "Счёт"}: признак ${cur.code} выполнен (${how}). Можно на ${stageLabel(to)}.` };
+}
+const nextHints = () => ["read", "count"].map(nextHint).filter(Boolean);
+
+/* Подсказки HTML-блоком (главная и итог занятия); нечего подсказывать — пустая строка */
+function nextHintsHTML() {
+  return nextHints().map(h => `<div class="callout next-hint"><p>${h.text}</p><p class="hint">Решаешь ты: если сомневаешься, побудьте на этой ступени ещё.</p>
+    <div class="tool-row"><button class="btn primary" data-act="stageNext" data-line="${h.line}" data-n="${h.to}">Перейти</button><button class="btn" data-act="stageLater" data-line="${h.line}" data-n="${h.n}" data-d="${h.day}">Пока рано</button></div></div>`).join("");
+}
+
+/* «Пока рано»: не показывать, пока признак не выполнится на более позднем дне */
+function stageLater(line, n, d) {
+  S.stageLater = Object.assign({}, S.stageLater, { [line]: { n, d } });
+  save();
+}
+
+/* ---------- Итог занятия: что конкретно похвалить ---------- */
+function doneView() {
+  const lines = praiseLines(), t = todayISO();
+  return `
+  <h1 class="hand">Занятие проведено</h1>
+  <svg class="stamp" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/><path d="M34 62l18 18 36-40"/></svg>
+  <p class="sub">На этой неделе: ${sessionsThisWeek()} из 6.${dayStreak() > 1 ? ` Подряд: ${dayStreak()} ${plural(dayStreak(), "день", "дня", "дней")}.` : ""}</p>
+  ${weekStrip()}
+  <section class="part">
+    <h2 class="hand">Что сказать после занятия</h2>
+    ${lines.length ? `<ul class="praise">${lines.map(l => `<li>${l}</li>`).join("")}</ul>` : `<p>Назови одну конкретную вещь, которая сегодня получилась лучше, чем раньше.</p>`}
+    <p class="hint">Хвалим за динамику и конкретно, без сравнений с другими детьми — только с ним самим вчера.</p>
+  </section>${doneTasks()}${nextHintsHTML()}
+  ${weekdayOf(t) === 6 && !weekRow(t) ? `<button class="btn primary big" data-act="go" data-to="weekly">Сделать замер недели</button>` : ""}
+  <button class="btn big" data-act="go" data-to="home">На главную</button>`;
+}
+
+/* Что сделали за занятие (src/day-tasks.js): сколько из скольких и что не успели — родителю */
+function doneTasks() {
+  const plan = ui.session ? ui.session.plan : isStagesPlan() ? "stages" : "program";
+  const list = (plan === "stages" ? STAGE_BLOCKS : PROGRAM.blocks).flatMap(b => blockTasks(b.id, plan));
+  if (!list.length) return "";
+  const n = list.filter(x => x.done).length, left = list.filter(x => !x.done);
+  return `
+  <section class="part">
+    <h2 class="hand">Что сделали</h2>
+    ${left.length ? `<p>Сделано ${n} из ${list.length}.</p>
+    <p class="hint">Не успели: ${left.map(x => esc(x.name)).join(", ")}. Можно доделать — «Открыть занятие ещё раз» на главной.</p>`
+    : `<p class="green">Сделали всё: ${n} из ${list.length}.</p>`}
+  </section>`;
+}
+
+function praiseLines() {
+  const t = todayISO(), out = [];
+  const runs = schulteRuns(S.schulteSize), todayRuns = runs.filter(x => x.d === t), before = runs.filter(x => x.d < t);
+  if (todayRuns.length && before.length) {
+    const best = Math.min(...todayRuns.map(x => x.sec));
+    const prevDay = before[before.length - 1].d;
+    const prevBest = Math.min(...before.filter(x => x.d === prevDay).map(x => x.sec));
+    if (best < prevBest) out.push(`«В прошлый раз Шульте была ${prevBest} ${plural(prevBest, "секунда", "секунды", "секунд")}, сегодня ${best}».`);
+  }
+  const lm = S.ladderLog.find(x => x.d === t && x.mark === "easy");
+  if (lm) {
+    const s = lm.step === S.ladderStep ? ladderStreak() : 1;
+    out.push(`«Ступенька ${lm.step} сегодня далась легко${s > 1 ? `, уже ${s}-й раз подряд` : ""}».`);
+  }
+  for (const dir of ["fwd", "bwd"]) {
+    const m = S.spanLog.find(x => x.d === t && x.dir === dir && x.ok);
+    if (m) out.push(`«${m.len} ${plural(m.len, "цифру", "цифры", "цифр")} ${dir === "fwd" ? "повторил" : "повторил наоборот"} без единой ошибки».`);
+  }
+  return out;
+}
+
 /* ---------- Занятие по ступеням (src/plan.js): главная, четыре блока, выбор в настройках ---------- */
 
 const LINE = { read: "чтения", count: "счёта" };
@@ -3557,6 +3742,15 @@ function blockTitle(b) {
   return id ? `${b.title}: ${TRAINERS[id].name}` : `${b.title}: выбрать ступень`;
 }
 
+/* В плане на главной: сколько сделано в блоке (src/day-tasks.js) — если что-то уже отмечено, но не всё.
+   Видно и у блока с галочкой: «Блок готов» нажали, а что-то пропустили. Ничего не отмечено — ничего
+   не пишем (кто не пользуется «Сделали», не видит «0 из 4»); всё сделано, а блок не отмечен — «всё сделано» */
+function planCount(id, plan, blockDone) {
+  const c = blockCount(id, plan);
+  if (!c.done || (blockDone && c.done === c.of)) return "";
+  return ` <small class="cnt">${c.done < c.of ? `сделано ${c.done} из ${c.of}` : "всё сделано"}</small>`;
+}
+
 /* ---------- Главная ---------- */
 function homeStages(backup, stageLine, offer = "") {   // offer — плашка входной проверки (check.js), если она сейчас нужна
   const t = todayISO(), wd = weekdayOf(t), rec = todayRecord(), done = rec ? rec.done : [], allDone = done.length >= 4;
@@ -3568,7 +3762,7 @@ function homeStages(backup, stageLine, offer = "") {   // offer — плашка
   <ol class="plan">
     ${STAGE_BLOCKS.map((b, i) => {
       const ok = done.includes(b.id);
-      return `<li class="${ok ? "done" : ""}"><span class="mark" aria-hidden="true">${ok ? CHECK : i + 1}</span><span class="t">${blockTitle(b)}</span><span class="min">${b.minutes} мин</span></li>`;
+      return `<li class="${ok ? "done" : ""}"><span class="mark" aria-hidden="true">${ok ? CHECK : i + 1}</span><span class="t">${blockTitle(b)}${planCount(b.id, "stages", ok)}</span><span class="min">${b.minutes} мин</span></li>`;
     }).join("")}
   </ol>
   <button class="btn primary big" data-act="startSession">${allDone ? "Открыть занятие ещё раз" : done.length ? "Продолжить занятие" : "Начать занятие"}</button>
@@ -3586,7 +3780,7 @@ function homeStages(backup, stageLine, offer = "") {   // offer — плашка
 /* ---------- Блоки ---------- */
 /* Разминка: два упражнения для тела по кругу и слежение за ручкой — подходят любому ребёнку */
 function warmupPart() {
-  const pairs = [[0, 1], [2, 3], [4, 5]], [a, b] = pairs[sessionIndex() % 3];
+  const [a, b] = bodyPair();
   return `<section class="part">
     <h2 class="hand">Тело: два упражнения</h2>
     ${exItem(PROGRAM.body[a])}${exItem(PROGRAM.body[b])}
@@ -3624,6 +3818,7 @@ function linePart(b) {
     ${rest.length ? `<p class="hint">Не идёт или уже сделали — другой тренажёр этой ступени:</p><div class="tool-row">${rest.map(id => trainerBtn(id, "small")).join("")}</div>` : ""}
     <h3>Без экрана</h3>
     <p>${offscreenToday(b.line, st.n)}</p>
+    <div class="tool-row">${tickBtn(`off:${b.line}`)}</div>
   </section>`;
 }
 
@@ -3663,6 +3858,7 @@ function stagesSessionView() {
   </div>
   <h1 class="hand">${b.title}</h1>
   <p class="sub">${b.minutes} ${plural(b.minutes, "минута", "минуты", "минут")} по таймеру. Запусти его, когда начнёте.</p>
+  ${taskList(b.id, "stages")}
   ${body}
   <div class="block-nav">
     ${i > 0 ? `<button class="btn" data-act="prevBlock">Назад</button>` : `<button class="btn" data-act="go" data-to="trainers">Тренажёры</button>`}
@@ -3735,7 +3931,7 @@ function home() {
   <ol class="plan">
     ${blocksFor(type).map((b, i) => {
       const ok = done.includes(b.id);
-      return `<li class="${ok ? "done" : ""}"><span class="mark" aria-hidden="true">${ok ? CHECK : i + 1}</span><span class="t">${b.title}</span><span class="min">${b.minutes} мин</span></li>`;
+      return `<li class="${ok ? "done" : ""}"><span class="mark" aria-hidden="true">${ok ? CHECK : i + 1}</span><span class="t">${b.title}${planCount(b.id, "program", ok)}</span><span class="min">${b.minutes} мин</span></li>`;
     }).join("")}
   </ol>
   ${cta}${nextHintsHTML()}${backupCallout(t)}
@@ -3887,9 +4083,8 @@ function notesView() {
 /* Пятиминутка «Память и внимание»: ряды цифр, диктант, муха голосом, «повтори наоборот» */
 
 function memoryBlock() {
-  const g = PROGRAM.memory.games, byId = id => g.find(x => x.id === id);
-  const rotating = ["dict", "fly", "corr", "rev", "ban"].map(byId);
-  const pick = [byId("span"), rotating[sessionIndex() % rotating.length]];   // ряды всегда + одна игра по кругу
+  const g = PROGRAM.memory.games;
+  const pick = memoryPicks();                          // ряды всегда + одна игра по кругу (src/day-tasks.js)
   return `<section class="part">
     <h2 class="hand">Две игры на сегодня</h2>
     ${pick.map(memoryGame).join("")}
@@ -3911,7 +4106,9 @@ function memoryGame(g) {
   if (g.id === "span") extra = spanTool();
   if (g.id === "corr") extra = `<p><strong>${programWeek() >= 2 ? "Со второй недели: «а» вычёркивай, «о» обводи." : "Первая неделя: вычёркивай букву «а»."}</strong></p>${miniBtn("mini-corr", 180, "Таймер на 3 минуты")}`;
   if (g.id === "rev") extra = revTool();
-  return exItem(g, extra);
+  // «Сделали»: Муха — и круг на экране; цифровые ряды — и когда оба ряда сегодня отмечены
+  const t = todayISO(), spanDone = g.id === "span" && ["fwd", "bwd"].every(dir => S.spanLog.some(x => x.d === t && x.dir === dir));
+  return exItem(g, extra, g.id === "fly" ? ["fly"] : [], spanDone);
 }
 
 function muhaTool() {
@@ -3965,21 +4162,9 @@ function revTool() {
 /* Пятиминутка «Звуки»: первая проверка звуков, игры со звуками, анаграммы.
    minutes — когда звуки только часть блока («Звуки и ряды»): заголовок со временем и свой таймер */
 
-/* Какие игры сегодня. Обычно пары по кругу; в последней проверке ошибки на «убери звук» —
-   «Убери звук» каждый день, а вторая игра — из остальных по кругу */
-function todayGames() {
-  const games = PROGRAM.phonemes.games, pairs = [[0, 1], [2, 3], [4, 5]];
-  if (outFocus()) {
-    const out = games.find(g => g.id === "out"), rest = games.filter(g => g !== out);
-    return [out, rest[sessionIndex() % rest.length]];
-  }
-  const [a, b] = pairs[sessionIndex() % 3];
-  return [games[a], games[b]];
-}
-
 function phonemesBlock(minutes = 0) {
   const games = PROGRAM.phonemes.games, focus = !!S.probe && outFocus();
-  const pick = S.probe ? todayGames() : [games[[0, 2, 4][sessionIndex() % 3]]];   // в день зонда — одна игра
+  const pick = phonemePicks();                         // пары по кругу; в день зонда — одна игра (src/day-tasks.js)
   const head = (S.probe ? probeHead() : probeSection()) + paperSection();
   return `${head}
   <section class="part">
@@ -4046,7 +4231,7 @@ function phonemeGame(g) {
   if (g.answer) extra += `<p class="answer">${g.answer}</p>`;
   if (g.words) extra += anagramTool(g.words);
   if (g.id === "out") extra += outTool();
-  return exItem(g, extra);
+  return exItem(g, extra, g.id === "out" ? ["out"] : []);      // «Убери звук» на экране — тоже «сделали»
 }
 
 /* «Убери звук»: ступень, кнопка на экран и какое слово будет следующим (видишь только ты) */
@@ -4163,7 +4348,7 @@ function readingBlock() {
     <h2 class="hand">Разминка: твои слова</h2>
     <p>Слова, где он запинался на прошлых занятиях: цифра — на скольких занятиях. Прочитать два раза, по слогам и целиком, до основного текста. Крестик убирает слово; если запнётся снова, оно вернётся само.</p>
     <div class="chips">${top.map(x => `<span class="chip"><b>${esc(x.w)}</b>${x.n > 1 ? `<small>×${x.n}</small>` : ""}<button data-act="dropWord" data-w="${esc(x.w)}" aria-label="Убрать слово ${esc(x.w)}">×</button></span>`).join("")}</div>
-    <div class="tool-row"><button class="btn" data-act="openWords">Открыть на весь экран</button></div>
+    <div class="tool-row"><button class="btn" data-act="openWords">Открыть на весь экран</button>${tickBtn("words")}</div>
   </section>` : ""}
   <section class="part">
     <h2 class="hand">Шаг 1. Слоговая таблица, 2 минуты</h2>
@@ -4172,6 +4357,7 @@ function readingBlock() {
       ${Object.entries(PROGRAM.syllables).map(([key, T]) => `<button class="btn" data-act="openSyl" data-t="${key}">${T.name}</button>`).join("\n      ")}
     </div>
     <p class="hint">${programWeek() <= 2 ? "Первые 2 недели — таблица 1." : "Следующая таблица — когда предыдущая идёт легко: 2 — стечения согласных, 3 — шипящие и ц, 4 — шипящие в сочетаниях, 5 — й, ь, ъ и три согласных подряд."}</p>
+    <div class="tool-row">${tickBtn("syl", Object.keys(PROGRAM.syllables).map(k => `syl-${k}`))}</div>
   </section>
   <section class="part">
     <h2 class="hand">Шаг 2. Текст, 10 минут</h2>
@@ -4193,14 +4379,14 @@ function readingBlock() {
     </details>
     <p class="hint">Пока он читает, отмечай запинки нажатием на слово. Слова из одной-двух букв не отмечаются. Из этих слов соберётся завтрашняя разминка.</p>
     <h3>Буксир</h3><p>${PROGRAM.reading.tug}</p>
+    <div class="tool-row">${tickBtn("text")}</div>
   </section>`;
 }
 
 /* Блок 1 занятия: разминка — тело и глаза */
 
 function warmupBlock() {
-  const pairs = [[0, 1], [2, 3], [4, 5]];
-  const [a, b] = pairs[sessionIndex() % 3];            // каждый день новая пара упражнений
+  const [a, b] = bodyPair();                            // каждый день новая пара упражнений
   const others = PROGRAM.body.filter((_, i) => i !== a && i !== b);
   return `
   <section class="part">
@@ -4211,7 +4397,7 @@ function warmupBlock() {
   <section class="part">
     <h2 class="hand">Глаза: оба, каждый день</h2>
     ${exItem(PROGRAM.eyes.pen, miniBtn("mini-pen", 60, "Таймер на 1 минуту"))}
-    ${exItem(PROGRAM.eyes.schulte, schulteTools())}
+    ${exItem(PROGRAM.eyes.schulte, schulteTools(), ["schulte"])}
   </section>`;
 }
 
@@ -4226,7 +4412,7 @@ function schulteTools() {
     ${schulteReady4() ? `<p class="hint green">Три последних раза быстрее 20 секунд — пора на 4×4.</p><button class="btn small" data-act="setSchulteSize" data-size="4">Перейти на 4×4</button>` : ""}${schulteReady5() ? `<p class="hint green">Три последних раза 4×4 быстрее 20 секунд — пора на 5×5.</p><button class="btn small" data-act="setSchulteSize" data-size="5">Перейти на 5×5</button>` : ""}`;
 }
 
-/* Экран занятия: верхняя строка с таймером, текущий блок, «Назад» и «Дальше» */
+/* Экран занятия: верхняя строка с таймером, что сделали в блоке, сам блок, «Назад» и «Дальше» */
 
 function sessionView() {
   if (!ui.session) return home();
@@ -4241,6 +4427,7 @@ function sessionView() {
   </div>
   <h1 class="hand">${b.title}</h1>
   <p class="sub">${b.minutes} минут по таймеру. Запусти его, когда начнёте.</p>
+  ${taskList(b.id, "program")}
   ${body}
   <div class="block-nav">
     ${ui.session.idx > 0 ? `<button class="btn" data-act="prevBlock">Назад</button>` : `<button class="btn" data-act="go" data-to="trainers">Тренажёры</button>`}
@@ -4323,7 +4510,7 @@ function settingsView() {
     </details>
     <button class="btn danger" data-act="reset">${ui.resetArmed ? "Точно стереть всё? Нажми ещё раз" : "Стереть все данные"}</button>
   </section>
-  <p class="hint">«Ступеньки», версия ${"1.8.1"}</p>`;
+  <p class="hint">«Ступеньки», версия ${"1.8.2"}</p>`;
 }
 
 /* =============================================================
@@ -4987,9 +5174,10 @@ function finished(from) {
 }
 /* Круг сыгран, но последний ход не получился (Муха мимо, последний слог или слово — по буквам):
    наклейки и «дзыня» нет — их дают только за «получилось», иначе ребёнок видит, что промах награждают.
-   Занимался он всё равно: в занятии по ступеням блок отмечается сам */
+   Занимался он всё равно: в занятии по ступеням блок отмечается сам, в списке блока — галочка */
 function played(from) {
   if (ui.session && ui.session.plan === "stages") planRound(from);
+  tickPlayed(from);                                    // отметка в списке блока: «сделали» (src/day-tasks.js)
 }
 /* Получилось. from — тренажёр закончен: «дзынь» из трёх нот и наклейка */
 function cheer(from) {
@@ -7778,6 +7966,14 @@ const ACT = {
     }
     ui.miniTarget = el.id; miniTimer.set(+el.dataset.sec); miniTimer.start();
   },
+  /* «Сделали» у упражнения или части блока (src/day-tasks.js): отметить, а нажата — снять.
+     data-also — отметки тренажёра, которые тоже значат «сделали»: снимаются вместе */
+  tick(el) {
+    const id = el.dataset.id, also = el.dataset.also ? el.dataset.also.split("|") : [];
+    if ([id, ...also].some(ticked)) [id, ...also].forEach(x => setTick(x, false));
+    else setTick(id, true);
+    render();
+  },
   notGoing(el) {
     const what = el.dataset.what, t = todayISO();
     if (S.notes.some(n => n.d === t && n.what === what)) { toast("Сегодня уже отмечено"); return; }
@@ -8377,6 +8573,25 @@ details.more[open] > summary::before{content:"−"}
 .probe-list li{margin:14px 0}
 .praise{padding-left:1.1em;margin:8px 0}
 .praise li{margin:10px 0;font-size:19px;color:var(--green)}
+/* ---------- Что сделали (с 1.8.2, src/day-tasks.js) ----------
+   Сверху блока — список с галочками; у упражнения — «Сделали» рядом с «Не пошло».
+   Всё, что получилось, — зелёным */
+.tasks-box{margin:10px 0 4px;padding:10px 14px;border:1.5px dashed var(--line);border-radius:10px;background:#fff}
+.tasks-box.all{border-style:solid;border-color:var(--green);background:var(--green-soft)}
+.tasks-head{font-weight:700;margin:0 0 6px}
+.tasks-box.all .tasks-head{color:var(--green)}
+.tasks{list-style:none;margin:0;padding:0}
+.tasks li{display:flex;align-items:flex-start;gap:10px;padding:3px 0;font-size:16px;line-height:1.35}
+.tasks .tk{flex:none;width:20px;height:20px;margin-top:1px;display:flex;align-items:center;justify-content:center;border:2px solid var(--ink);border-radius:4px;background:#fff}
+.tasks .tk svg{width:16px;height:16px}
+.tasks li.on{color:var(--green)}
+.tasks li.on .tk{border-color:var(--green)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.ex-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin-top:4px}
+.ex.done > h3{color:var(--green)}
+.ex-ok{display:inline-flex;vertical-align:-2px;margin-right:6px}
+.tick-btn svg{vertical-align:-3px;margin-right:4px}
+.plan .cnt{display:block;font-size:14px;color:var(--green)}
 /* ---------- Формы и таблицы ---------- */
 .field{display:block;margin:14px 0}
 .field > span{display:block;font-size:15px;color:var(--muted);margin-bottom:6px}
